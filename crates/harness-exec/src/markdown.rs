@@ -79,6 +79,13 @@ pub fn from_markdown(content: &str) -> anyhow::Result<ExecPlan> {
         .map(|l| l.trim_start_matches("# ExecPlan:").trim().to_string())
         .unwrap_or_else(|| "Recovered Plan".to_string());
 
+    // The writer emits the Debug spelling in the header. Keep the historical
+    // Active fallback for legacy plans, ignoring metadata-like lines in the body.
+    let status = content
+        .lines()
+        .take_while(|line| !line.starts_with("## "))
+        .find_map(|line| line.strip_prefix("- **Status**:"))
+        .map(str::trim);
     let mut plan = ExecPlan {
         id: ExecPlanId::new(),
         purpose,
@@ -88,7 +95,12 @@ pub fn from_markdown(content: &str) -> anyhow::Result<ExecPlan> {
         decision_log: Vec::new(),
         surprises: Vec::new(),
         validation: ValidationCriteria::default(),
-        status: ExecPlanStatus::Active,
+        status: match status {
+            Some("Draft") => ExecPlanStatus::Draft,
+            Some("Completed") => ExecPlanStatus::Completed,
+            Some("Abandoned") => ExecPlanStatus::Abandoned,
+            _ => ExecPlanStatus::Active,
+        },
         created_at: Utc::now(),
         updated_at: Utc::now(),
     };
@@ -160,4 +172,33 @@ pub fn from_markdown(content: &str) -> anyhow::Result<ExecPlan> {
     }
 
     Ok(plan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn roundtrip_preserves_plan_status() -> anyhow::Result<()> {
+        let mut plan = ExecPlan::from_spec("# Offline demo", Path::new("."))?;
+        for status in [
+            ExecPlanStatus::Draft,
+            ExecPlanStatus::Active,
+            ExecPlanStatus::Completed,
+            ExecPlanStatus::Abandoned,
+        ] {
+            plan.status = status;
+            let restored = from_markdown(&to_markdown(&plan))?;
+            assert_eq!(restored.status, status);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_plans_ignore_status_in_body() -> anyhow::Result<()> {
+        let md = "# ExecPlan: Legacy\n\n## Decision Log\n\n- **Status**: Completed\n";
+        assert_eq!(from_markdown(md)?.status, ExecPlanStatus::Active);
+        Ok(())
+    }
 }
