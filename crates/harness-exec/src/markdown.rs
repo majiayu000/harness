@@ -72,6 +72,20 @@ pub fn to_markdown(plan: &ExecPlan) -> String {
     out
 }
 
+fn checkbox(text: &str) -> Option<(bool, &str)> {
+    let (completed, rest) = if let Some(rest) = text.strip_prefix("[ ]") {
+        (false, rest)
+    } else {
+        (
+            true,
+            text.strip_prefix("[x]")
+                .or_else(|| text.strip_prefix("[X]"))?,
+        )
+    };
+    let desc = rest.strip_prefix([' ', '\t'])?;
+    (!desc.is_empty()).then_some((completed, desc))
+}
+
 pub fn from_markdown(content: &str) -> anyhow::Result<ExecPlan> {
     let purpose = content
         .lines()
@@ -127,38 +141,26 @@ pub fn from_markdown(content: &str) -> anyhow::Result<ExecPlan> {
             plan.project_root = PathBuf::from(p);
         } else {
             match section {
-                "progress" if line.starts_with("- [") => {
-                    let completed = line.contains("[x]");
-                    let desc = line
-                        .trim_start_matches("- [x] ")
-                        .trim_start_matches("- [ ] ")
-                        .to_string();
-                    if !desc.is_empty() {
+                "progress" => {
+                    if let Some((completed, desc)) = line.strip_prefix("- ").and_then(checkbox) {
                         plan.progress.push(Milestone {
-                            description: desc,
+                            description: desc.to_string(),
                             completed,
                             completed_at: None,
                         });
                     }
                 }
                 "steps" => {
-                    if line.contains("[x]") || line.contains("[ ]") {
-                        let completed = line.contains("[x]");
-                        let desc = line
-                            .trim_start_matches(|c: char| {
-                                c.is_ascii_digit() || c == '.' || c == ' '
-                            })
-                            .trim_start_matches("[x] ")
-                            .trim_start_matches("[ ] ")
-                            .to_string();
-                        if !desc.is_empty() {
-                            plan.concrete_steps.push(Step {
-                                description: desc,
-                                files: Vec::new(),
-                                completed,
-                            });
-                            step_idx = plan.concrete_steps.len() - 1;
-                        }
+                    let entry = line
+                        .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ' ');
+                    let entry = entry.strip_prefix("- ").unwrap_or(entry);
+                    if let Some((completed, desc)) = checkbox(entry) {
+                        plan.concrete_steps.push(Step {
+                            description: desc.to_string(),
+                            files: Vec::new(),
+                            completed,
+                        });
+                        step_idx = plan.concrete_steps.len() - 1;
                     } else if line.trim_start().starts_with("- `") {
                         let path = line.trim().trim_start_matches("- `").trim_end_matches('`');
                         if let Some(step) = plan.concrete_steps.get_mut(step_idx) {
@@ -199,6 +201,36 @@ mod tests {
     fn legacy_plans_ignore_status_in_body() -> anyhow::Result<()> {
         let md = "# ExecPlan: Legacy\n\n## Decision Log\n\n- **Status**: Completed\n";
         assert_eq!(from_markdown(md)?.status, ExecPlanStatus::Active);
+        Ok(())
+    }
+
+    #[test]
+    fn progress_uses_only_the_leading_checkbox() -> anyhow::Result<()> {
+        let mut plan = ExecPlan::from_spec("# Checklist", Path::new("."))?;
+        let label = "Document the [x] checkbox";
+        plan.add_milestone(label.into());
+        plan.add_milestone("Show [ ] too".into());
+        plan.update_milestone(1, true);
+        let restored = from_markdown(&to_markdown(&plan))?;
+        assert_eq!(restored.progress.len(), 2);
+        assert!(!restored.progress[0].completed);
+        assert_eq!(restored.progress[0].description, label);
+        assert!(restored.progress[1].completed);
+        Ok(())
+    }
+
+    #[test]
+    fn checkbox_text_in_step_files_does_not_add_steps() -> anyhow::Result<()> {
+        let mut plan = ExecPlan::from_spec("# Checklist", Path::new("."))?;
+        let paths = vec![
+            PathBuf::from("pages/[x]/index.tsx"),
+            PathBuf::from("a[ ].md"),
+        ];
+        plan.add_step("Render [x]".into(), paths.clone());
+        let restored = from_markdown(&to_markdown(&plan))?;
+        assert_eq!(restored.concrete_steps.len(), 1);
+        assert_eq!(restored.concrete_steps[0].files, paths);
+        assert!(!restored.concrete_steps[0].completed);
         Ok(())
     }
 }
