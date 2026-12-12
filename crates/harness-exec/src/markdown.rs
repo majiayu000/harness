@@ -72,6 +72,16 @@ pub fn to_markdown(plan: &ExecPlan) -> String {
     out
 }
 
+fn bullet_body(line: &str) -> Option<&str> {
+    // Four leading spaces denote an indented code block, not a new progress item.
+    if line.starts_with("    ") {
+        return None;
+    }
+    let rest = line.trim_start_matches(' ').strip_prefix('-')?;
+    let rest = rest.strip_prefix([' ', '\t'])?;
+    Some(rest.trim_start_matches([' ', '\t']))
+}
+
 fn checkbox(text: &str) -> Option<(bool, &str)> {
     let (completed, rest) = if let Some(rest) = text.strip_prefix("[ ]") {
         (false, rest)
@@ -83,7 +93,7 @@ fn checkbox(text: &str) -> Option<(bool, &str)> {
         )
     };
     let desc = rest.strip_prefix([' ', '\t'])?;
-    (!desc.is_empty()).then_some((completed, desc))
+    Some((completed, desc))
 }
 
 pub fn from_markdown(content: &str) -> anyhow::Result<ExecPlan> {
@@ -142,7 +152,10 @@ pub fn from_markdown(content: &str) -> anyhow::Result<ExecPlan> {
         } else {
             match section {
                 "progress" => {
-                    if let Some((completed, desc)) = line.strip_prefix("- ").and_then(checkbox) {
+                    if let Some((completed, desc)) = bullet_body(line).and_then(checkbox) {
+                        if desc.trim().is_empty() {
+                            continue;
+                        }
                         plan.progress.push(Milestone {
                             description: desc.to_string(),
                             completed,
@@ -153,14 +166,18 @@ pub fn from_markdown(content: &str) -> anyhow::Result<ExecPlan> {
                 "steps" => {
                     let entry = line
                         .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ' ');
-                    let entry = entry.strip_prefix("- ").unwrap_or(entry);
+                    let entry = bullet_body(entry).unwrap_or(entry);
                     if let Some((completed, desc)) = checkbox(entry) {
+                        // A blank task must not attach its files to the previous step.
+                        step_idx = plan.concrete_steps.len();
+                        if desc.trim().is_empty() {
+                            continue;
+                        }
                         plan.concrete_steps.push(Step {
                             description: desc.to_string(),
                             files: Vec::new(),
                             completed,
                         });
-                        step_idx = plan.concrete_steps.len() - 1;
                     } else if line.trim_start().starts_with("- `") {
                         let path = line.trim().trim_start_matches("- `").trim_end_matches('`');
                         if let Some(step) = plan.concrete_steps.get_mut(step_idx) {
@@ -201,6 +218,51 @@ mod tests {
     fn legacy_plans_ignore_status_in_body() -> anyhow::Result<()> {
         let md = "# ExecPlan: Legacy\n\n## Decision Log\n\n- **Status**: Completed\n";
         assert_eq!(from_markdown(md)?.status, ExecPlanStatus::Active);
+        Ok(())
+    }
+
+    #[test]
+    fn checklist_spacing_preserves_nonempty_labels() -> anyhow::Result<()> {
+        let plan = from_markdown(concat!(
+            "## Progress\n",
+            "  -   [ ]   document [x]  \n",
+            "-\t[X]\tdone\n",
+            "## Concrete Steps\n",
+            "  -   [x]   render [ ]  \n",
+            "1. [ ]\tnext\n",
+        ))?;
+        assert_eq!(plan.progress.len(), 2);
+        assert!(!plan.progress[0].completed);
+        assert_eq!(plan.progress[0].description, "  document [x]  ");
+        assert!(plan.progress[1].completed);
+        assert_eq!(plan.progress[1].description, "done");
+        assert_eq!(plan.concrete_steps.len(), 2);
+        assert!(plan.concrete_steps[0].completed);
+        assert_eq!(plan.concrete_steps[0].description, "  render [ ]  ");
+        assert!(!plan.concrete_steps[1].completed);
+        assert_eq!(plan.concrete_steps[1].description, "next");
+        Ok(())
+    }
+
+    #[test]
+    fn empty_or_unseparated_entries_are_not_tasks() -> anyhow::Result<()> {
+        let plan = from_markdown(concat!(
+            "## Progress\n",
+            "- [ ]   \n",
+            "-[x] missing space\n",
+            "- [x]no separator\n",
+            "    - [x] code example\n",
+            "## Concrete Steps\n",
+            "1. [ ] keep\n",
+            "2. [x] \t \n",
+            "   - `orphan.md`\n",
+            "-[x] missing space\n",
+            "- [x]no separator\n",
+        ))?;
+        assert!(plan.progress.is_empty());
+        assert_eq!(plan.concrete_steps.len(), 1);
+        assert_eq!(plan.concrete_steps[0].description, "keep");
+        assert!(plan.concrete_steps[0].files.is_empty());
         Ok(())
     }
 
