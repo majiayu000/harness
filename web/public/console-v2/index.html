@@ -1261,7 +1261,22 @@ class Component extends DCLogic {
     const screens = [['home', 'Home'], ['fleet', 'Fleet'], ['projects', 'Projects'], ['history', 'History'], ['worktrees', 'Worktrees'], ['events', 'Events'], ['usage', 'Usage'], ['library', 'Skills & rules'], ['system', 'System']];
     const actions = [['New task', base.openTask], ['Register project', base.newProject], ['Create skill', base.newSkill], ['Run GC', base.runGc], ['Reconcile · dry run', base.recDry], ['Run rule check', base.runCheck]];
     const query = (s.pal || '').trim().toLowerCase();
-    const palette = [...actions.map(([t, fn]) => ({ t, fn, group: 'Action', k: '' })), ...screens.map(([id, t], i) => ({ t, fn: () => this.goScreen(id), group: 'Go to', k: String(i + 1) })), ...[...active, ...hist].map(w => ({ t: w.ref + ' · ' + w.title, fn: () => { this.setState({ sel: w.id }); H.loadDetails(w); }, group: 'Workflow', k: w.state }))].filter(i => query ? (i.group + ' ' + i.t).toLowerCase().includes(query) : i.group !== 'Workflow').slice(0, 10);
+    // Failed workflows also appear in History. Prefer the active row, not a duplicate terminal copy.
+    const uniqueWorkflows = rows => {
+      const seen = new Set();
+      return rows.filter(({ id }) => {
+        if (!id) return true;
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
+    };
+    const candidates = query ? uniqueWorkflows([...active, ...hist]) : [];
+    const palette = [
+      ...actions.map(([t, fn]) => ({ t, fn, group: 'Action', k: '' })),
+      ...screens.map(([id, t], i) => ({ t, fn: () => this.goScreen(id), group: 'Go to', k: String(i + 1) })),
+      ...candidates.map(w => ({ t: w.ref + ' · ' + w.title, fn: () => { this.setState({ sel: w.id }); H.loadDetails(w); }, group: 'Workflow', k: w.state })),
+    ].filter(i => !query || (i.group + ' ' + i.t).toLowerCase().includes(query)).slice(0, 10);
     const palItems = palette.map((item, index) => ({ ...item, run: () => { this.setState({ pal: null }); item.fn(); }, bg: index === s.palIdx ? 'var(--sel)' : 'transparent', hover: set({ palIdx: index }) }));
     this.palItems = palItems;
     const rawPrompts = detail.prompts || [];
@@ -1281,7 +1296,7 @@ class Component extends DCLogic {
     const orphans = (H.worktrees || []).filter(w => w.status === 'orphaned');
     const commands = orphans.map(w => this.cleanupCommand(w)).filter(Boolean);
     const worktrees = base.worktrees.map((w, index) => { const cmd = this.cleanupCommand(H.worktrees[index]); return { ...w, cmd: cmd || 'Repository path unavailable', reclaim: () => cmd ? this.copy(cmd, 'Cleanup command copied') : this.flash('Cleanup unavailable', 'No source repository recorded') }; });
-    const sameIssue = selected ? [...all, ...hist].filter((w, i, rows) => rows.findIndex(x => x.id === w.id) === i && (w.id === selected.id || selected.issue && w.issue === selected.issue && w.repository === selected.repository)) : [];
+    const sameIssue = selected ? uniqueWorkflows([...all, ...hist]).filter(w => w.id === selected.id || selected.issue && w.issue === selected.issue && w.repository === selected.repository) : [];
     const runs = sameIssue.map((w, i) => ({ run: 'run ' + (i + 1), outcome: (H.S[w.state] || [w.state])[0], tone: (H.S[w.state] || [null, 'var(--muted)'])[1], why: w.title + ' · ' + w.id, ago: w.ago }));
     let modal = base.m;
     if (s.modal?.ids) {

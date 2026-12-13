@@ -139,6 +139,39 @@ it("keeps dependency cycles finite and quotes cleanup paths without forcing dele
   expect(H.request).not.toHaveBeenCalled();
 });
 
+it("counts each workflow once in the palette and keeps distinct runs of the same issue", () => {
+  const { component, H, workflow } = setup();
+  H.history = Array.from({ length: 11 }, (_, i) => ({
+    ...workflow, id: "wf-" + i, submissionId: "sub-" + i, state: i < 5 ? "failed" : "done", terminal: true,
+  }));
+  H.workflows = H.history.slice(0, 5).map(w => ({ ...w, terminal: false }));
+  component.state.sel = "wf-0";
+  component.renderVals().openPal();
+  expect(component.renderVals().palItems.some(item => item.group === "Workflow")).toBe(false);
+  component.renderVals().onPal({ target: { value: " REPO#42 " } });
+  const { palItems, runs } = component.renderVals();
+
+  expect(palItems).toHaveLength(10);
+  for (const item of palItems) item.run();
+  expect(H.loadDetails.mock.calls.map(([w]) => w.id)).toEqual(H.history.slice(0, 10).map(w => w.id));
+  expect(H.loadDetails.mock.calls[0][0].terminal).toBe(false);
+  expect(component.state.sel).toBe("wf-9");
+  expect(runs.map(row => row.why)).toEqual(H.history.map(w => w.title + " · " + w.id));
+  expect(H.request).not.toHaveBeenCalled();
+});
+
+it("keeps unrelated history matches with no workflow ID separate", () => {
+  const { component, H, workflow } = setup();
+  H.workflows = [];
+  H.history = ["first", "second"].map(title => ({
+    ...workflow, id: undefined, submissionId: title, title, state: "done", terminal: true,
+  }));
+  component.renderVals().onPal({ target: { value: "repo#42" } });
+  expect(component.renderVals().palItems.map(item => item.t)).toEqual([
+    "owner/repo#42 · first", "owner/repo#42 · second",
+  ]);
+});
+
 it("shows partial errors and empty onboarding without inventing history or usage", () => {
   const { component, H } = setup();
   H.workflows = [];
