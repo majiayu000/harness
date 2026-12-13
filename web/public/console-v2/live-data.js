@@ -298,7 +298,10 @@
   H.contexts = new Map();
   H.events = [];
   H.eventsLoading = true;
+  let eventRequestSeq = 0;
   H.loadEvents = async () => {
+    // A post-action query can overlap the periodic refresh.
+    const sequence = ++eventRequestSeq;
     H.eventsLoading = true;
     refreshView();
     try {
@@ -306,11 +309,15 @@
       const since = new Date(dayAgo).toISOString();
       // Query the whole recent window: timestamps can precede commit order.
       const incoming = await H.rpc('event_query', { filters: { since } }, 15_000);
+      if (sequence !== eventRequestSeq) return;
       H.events = [...new Map([...H.events, ...incoming].map(event => [event.id, event])).values()]
         .filter(event => new Date(event.ts).getTime() >= dayAgo)
         .sort((a, b) => new Date(b.ts) - new Date(a.ts)).slice(0, 200);
       H.eventsError = null;
-    } catch (error) { H.eventsError = error.message || String(error); }
+    } catch (error) {
+      if (sequence !== eventRequestSeq) return;
+      H.eventsError = error.message || String(error);
+    }
     H.eventsLoading = false;
     refreshView();
   };

@@ -390,6 +390,53 @@ it("shows newest events even though event_query returns oldest first", async () 
   expect(H.events).toHaveLength(200);
 });
 
+async function overlappingEventQueries() {
+  const { context } = await setup();
+  const H = context.HC;
+  await expect.poll(() => H.eventsLoading).toBe(false);
+  const cached = { id: "cached", ts: new Date(Date.now() - 60_000).toISOString() };
+  H.events = [cached];
+  const requests = [];
+  H.rpc = () => new Promise((resolve, reject) => requests.push({ resolve, reject }));
+  const first = H.loadEvents();
+  const latest = H.loadEvents();
+  expect(requests).toHaveLength(2);
+  return { H, cached, requests, first, latest };
+}
+
+it("keeps Events loading when an older query settles first", async () => {
+  const { H, cached, requests, first, latest } = await overlappingEventQueries();
+  requests[0].resolve([{ id: "old", ts: cached.ts }]);
+  await first;
+  expect(H.eventsLoading).toBe(true);
+  expect(H.events).toEqual([cached]);
+  requests[1].resolve([{ id: "new", ts: new Date().toISOString() }]);
+  await latest;
+  expect(H.eventsLoading).toBe(false);
+  expect(H.events.map(event => event.id)).toEqual(["new", "cached"]);
+});
+
+it("ignores a late event timeout after the newer query succeeded", async () => {
+  const { H, cached, requests, first, latest } = await overlappingEventQueries();
+  requests[1].resolve([{ id: "new", ts: new Date().toISOString() }]);
+  await latest;
+  requests[0].reject(new Error("old timeout"));
+  await first;
+  expect(H.eventsError).toBeNull();
+  expect(H.eventsLoading).toBe(false);
+  expect(H.events.map(event => event.id)).toEqual(["new", "cached"]);
+});
+
+it("keeps the latest event error and cached snapshot when an older query succeeds late", async () => {
+  const { H, cached, requests, first, latest } = await overlappingEventQueries();
+  requests[1].reject(new Error("latest timeout"));
+  await latest;
+  requests[0].resolve([{ id: "old", ts: cached.ts }]);
+  await first;
+  expect(H.eventsError).toBe("latest timeout");
+  expect(H.eventsLoading).toBe(false);
+  expect(H.events).toEqual([cached]);
+});
 
 it("records operator events without secure-context-only randomUUID", async () => {
   const { context, rpcCalls } = await setup();
