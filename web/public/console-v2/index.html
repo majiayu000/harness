@@ -883,6 +883,9 @@ class Component extends DCLogic {
     if (pp?.startScreen !== this.props.startScreen && this.props.startScreen) this.setState({ screen: this.props.startScreen });
     if (this.lastSelectedWorkflow !== this.state.sel) {
       this.lastSelectedWorkflow = this.state.sel;
+      // A History pick or a narrow-screen selection can precede the first
+      // wide-screen live snapshot. Don't replace it or reopen a closed inspector.
+      if (this.state.sel != null) this.hasInitialSelection = true;
       if (this.state.promptSel !== 0) this.setState({ promptSel: 0 });
     }
     if (this.state.modal && !this.state.submitting && !window.HC.workflows.some(w => (this.state.modal.ids || [this.state.modal.id]).includes(w.id) && this.eligible(this.state.modal.action, w, this.state.modal.requestId))) {
@@ -890,8 +893,8 @@ class Component extends DCLogic {
       this.flash('Workflow changed', 'The pending action was closed.');
       return;
     }
-    if (!this.hasAutoSelected && this.state.vw >= 1280 && window.HC.workflows.length) {
-      this.hasAutoSelected = true;
+    if (!this.hasInitialSelection && this.state.vw >= 1280 && window.HC.workflows.length) {
+      this.hasInitialSelection = true;
       const first = window.HC.workflows.find(w => w.inbox) || window.HC.workflows[0];
       this.setState({ sel: first.id });
       window.HC.loadDetails?.(first);
