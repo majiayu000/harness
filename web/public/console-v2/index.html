@@ -1292,7 +1292,8 @@ class Component extends DCLogic {
       }
     }
     const limit = s.fleetLimit;
-    const groupsVisible = base.fleetGroups.map(group => ({ ...group, rows: group.rows.filter(row => shown.slice(0, limit).some(w => w.id === row.id)) })).filter(group => group.rows.length);
+    const visibleIds = new Set(shown.slice(0, limit).map(w => w.id));
+    const groupsVisible = base.fleetGroups.map(group => ({ ...group, rows: group.rows.filter(row => visibleIds.has(row.id)) })).filter(group => group.rows.length);
     return {
       rootMaxW: 'none', serverPort: location.port ? ':' + location.port : '', hdrDisplay: mobile ? 'none' : 'flex', navDisplay: mobile ? 'none' : 'flex', isMobile: mobile,
       ...(mobile ? { cols: 'minmax(0,1fr)', scrim: false, inspPos: 'fixed', inspTop: '48px', inspW: '100%', inspShadow: 'none', wide: false, isHome: false, isFleet: false, isProjects: false, isHistory: false, isWorktrees: false, isUsage: false, isLibrary: false, isSystem: false } : {}),
@@ -1303,7 +1304,7 @@ class Component extends DCLogic {
       fleetViews: [['state', 'By state'], ['tree', 'Dependency tree'], ['failure', 'By failure']].map(([key, label]) => ({ label, go: set({ fleetView: key }), bg: s.fleetView === key ? 'var(--sel)' : 'transparent', fg: s.fleetView === key ? 'var(--ink)' : 'var(--muted)' })),
       isTreeView: s.fleetView === 'tree', isStateView: s.fleetView === 'state', isFailView: s.fleetView === 'failure', treeRows: treeRows.slice(0, limit), failGroups, failEmpty: !failGroups.length, fleetGroups: groupsVisible,
       hasPicked: picked.length > 0, pickedCount: picked.length, bulkBtns, clearPicked: set({ picked: {} }),
-      pageHasMore: shown.length > limit, pageLabel: Math.min(shown.length, limit) + ' of ' + shown.length + ' workflows shown', loadMore: set({ fleetLimit: limit + 100 }),
+      loadMore: set({ fleetLimit: limit + 100 }),
       approvals, hasApprovals: approvals.length > 0, approvalCount: approvals.length, openBreakers: base.breakers.filter(b => b.open), hasOpenBreakers: base.breakers.some(b => b.open),
       detailNote, hasDetailNote: !!detailNote, promptRows, promptsEmpty: !rawPrompts.length, promptPreview: (rawPrompts[promptIndex]?.prompt || '').split('\n'), tabPrompts: s.tab === 'prompts',
       tabContext: s.tab === 'context', ctxItems, ctxTotal: budget ? budget.used + ' / ' + budget.effective + ' tokens' : '—', ctxPct: budget?.effective ? Math.min(100, budget.used / budget.effective * 100).toFixed(1) + '%' : '0%',
@@ -1341,13 +1342,6 @@ class Component extends DCLogic {
 
     const hist = [...s.extraHist, ...H.history].map(h => ({ ...this.deco(h), stateLabel: (H.S[h.state] || [h.state])[0], select: () => { this.setState({ sel: h.id }); H.loadDetails?.(h); } }));
     const histF = hist.filter(h => s.hf === 'all' || h.state === s.hf).filter(h => this.match(h));
-
-    let orderList = [];
-    if (s.screen === 'home') orderList = [...inboxGroups.flatMap(g => g.rows), ...fleetGroupsHome.flatMap(g => g.rows)];
-    else if (s.screen === 'fleet') orderList = fleetGroups.flatMap(g => g.rows);
-    else if (s.screen === 'history') orderList = histF;
-    else orderList = active;
-    this.order = orderList.map(w => w.id);
 
     const selW = s.sel ? (all.find(w => w.id === s.sel) || hist.find(h => h.id === s.sel)) : null;
     const insp = selW ? this.inspector(selW) : null;
@@ -1470,7 +1464,16 @@ class Component extends DCLogic {
       hasToast: !!s.toast, toast: s.toast || {},
       ...this.extra(H, all, hist),
     };
-    return { ...base, ...this.extraV3(H, all, hist, base) };
+    const v3 = this.extraV3(H, all, hist, base);
+    // Failure groups are rendered in full; the other views use the page limit.
+    const pageRows = v3.isTreeView ? v3.treeRows : (v3.isFailView ? v3.failGroups : v3.fleetGroups).flatMap(g => g.rows);
+    const total = v3.isFailView ? pageRows.length : ffList.length;
+    let orderList = active;
+    if (s.screen === 'home') orderList = [...inboxGroups.flatMap(g => g.rows), ...fleetGroupsHome.flatMap(g => g.rows)];
+    else if (s.screen === 'fleet') orderList = v3.isMobile ? fleetGroups.flatMap(g => g.rows) : pageRows;
+    else if (s.screen === 'history') orderList = histF;
+    this.order = orderList.map(w => w.id);
+    return { ...base, ...v3, pageHasMore: pageRows.length < total, pageLabel: pageRows.length + ' of ' + total + ' workflows shown' };
   }
 }
 
