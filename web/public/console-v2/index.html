@@ -856,7 +856,10 @@ class Component extends DCLogic {
     if (!(window.HC && window.HC.X)) this.iv0 = setInterval(() => { if (window.HC && window.HC.X) { clearInterval(this.iv0); this.forceUpdate(); } }, 60);
     this.iv = setInterval(() => this.setState(s => ({ tick: s.tick + 1 })), 1800);
     this.onKey = (e) => {
+      // Some IMEs report keyCode 229 on the final keydown after composition ends.
+      if (e.isComposing || e.keyCode === 229) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); this.setState({ pal: this.state.pal == null ? '' : null, palIdx: 0 }); return; }
+      if (e.target.tagName === 'SELECT') return;
       if (this.state.pal != null) {
         if (e.key === 'Escape') this.setState({ pal: null });
         else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); this.setState({ palIdx: Math.max(0, Math.min((this.palItems || []).length - 1, this.state.palIdx + (e.key === 'ArrowDown' ? 1 : -1))) }); }
