@@ -73,6 +73,15 @@ it("leaves project picker navigation and typeahead to the native select", () => 
   expect(component.state.sel).toBe("wf-a");
 });
 
+it("handles synthetic key events without an element target", () => {
+  const { component, press } = setupKeyboard();
+  component.renderVals().openPal();
+  press("Escape", { target: null });
+  expect(component.state.pal).toBeNull();
+  press("2", { target: null });
+  expect(component.state.screen).toBe("fleet");
+});
+
 it("renders all v3 views from real state without fixture data or missing template fields", () => {
   const { component, H, workflow } = setup();
   H.events = [{ id: "event-1", ts: "2026-09-26T01:00:00Z", hook: "review", tool: "test", decision: "pass", reason: "Checks passed", metadata: { task_id: "sub-a" } }];
