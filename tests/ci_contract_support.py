@@ -688,10 +688,14 @@ EXPECTED_JOBS: dict[str, YamlValue] = {
         ],
     },
     "test": {
-        "name": "Test",
+        "name": "Test (${{ matrix.suite }})",
         "runs-on": "ubuntu-latest",
         "needs": "[changed, web-build]",
         "if": SCOPED_CHECKS_CHANGED,
+        "strategy": {
+            "fail-fast": "false",
+            "matrix": {"suite": "[workspace, server]"},
+        },
         "timeout-minutes": "15",
         "env": {"HARNESS_SKIP_WEB_BUILD": '"1"'},
         "services": {
@@ -717,7 +721,10 @@ EXPECTED_JOBS: dict[str, YamlValue] = {
         "steps": [
             {"uses": "actions/checkout@v4"},
             {"uses": "dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable"},
-            {"uses": "Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2"},
+            {
+                "uses": "Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2",
+                "with": {"key": "${{ matrix.suite }}"},
+            },
             {
                 "name": "Configure Linux sandbox dependency",
                 "run": block(
@@ -753,17 +760,18 @@ EXPECTED_JOBS: dict[str, YamlValue] = {
             },
             {
                 "run": "cargo test ${{ steps.scope.outputs.packages }}",
+                "if": "matrix.suite == 'workspace'",
                 "env": {"HARNESS_DATABASE_URL": DATABASE_URL},
             },
             {
                 "name": "Harness-server fast profile",
-                "if": "steps.scope.outputs.run_server == 'true'",
+                "if": "matrix.suite == 'server' && steps.scope.outputs.run_server == 'true'",
                 "run": "scripts/test-server-fast.sh",
                 "env": {"HARNESS_DATABASE_URL": DATABASE_URL},
             },
             {
                 "name": "Harness-server full DB profile",
-                "if": "steps.scope.outputs.run_server == 'true'",
+                "if": "matrix.suite == 'server' && steps.scope.outputs.run_server == 'true'",
                 "run": "scripts/test-server-db.sh",
                 "env": {"HARNESS_DATABASE_URL": DATABASE_URL},
             },

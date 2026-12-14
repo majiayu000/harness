@@ -593,13 +593,13 @@ CI_MUTATIONS = [
     ),
     (
         "test job skipped",
-        "  test:\n    name: Test\n"
+        "  test:\n    name: Test (${{ matrix.suite }})\n"
         "    runs-on: ubuntu-latest\n"
         "    needs: [changed, web-build]\n"
         "    if: needs.changed.outputs.rust == 'true' || "
         "needs.changed.outputs.ci == 'true' || "
         "needs.changed.outputs.agent_assets == 'true'",
-        "  test:\n    name: Test\n"
+        "  test:\n    name: Test (${{ matrix.suite }})\n"
         "    runs-on: ubuntu-latest\n"
         "    needs: [changed, web-build]\n"
         "    if: false",
@@ -662,9 +662,11 @@ CI_MUTATIONS = [
     (
         "cargo test skip environment",
         "      - run: cargo test ${{ steps.scope.outputs.packages }}\n"
+        "        if: matrix.suite == 'workspace'\n"
         "        env:\n"
         "          HARNESS_DATABASE_URL:",
         "      - run: cargo test ${{ steps.scope.outputs.packages }}\n"
+        "        if: matrix.suite == 'workspace'\n"
         "        env:\n"
         '          HARNESS_SKIP_WEB_BUILD: "0"\n'
         "          HARNESS_DATABASE_URL:",
@@ -688,6 +690,26 @@ CI_MUTATIONS = [
         "changed output binding",
         "      workspace: ${{ steps.filter.outputs.workspace }}",
         "      workspace: 'false'",
+    ),
+    (
+        "server suite missing",
+        "        suite: [workspace, server]",
+        "        suite: [workspace]",
+    ),
+    (
+        "test matrix stops on first failure",
+        "      fail-fast: false",
+        "      fail-fast: true",
+    ),
+    (
+        "workspace test routed to wrong suite",
+        "        if: matrix.suite == 'workspace'",
+        "        if: matrix.suite == 'server'",
+    ),
+    (
+        "server profiles ignore computed scope",
+        "        if: matrix.suite == 'server' && steps.scope.outputs.run_server == 'true'",
+        "        if: matrix.suite == 'server'",
     ),
     (
         "test timeout",
