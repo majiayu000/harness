@@ -127,6 +127,57 @@ it("does not repeat a successful mutation when action logging fails", async () =
   expect(component.state.toast.sub).toContain("event store offline");
 });
 
+it("moves the Fleet inspector through only the visible rows in display order", () => {
+  const { component, H, workflow } = setup();
+  H.workflows = [workflow, { ...workflow, id: "wf-b", submissionId: "sub-b", state: "blocked", dependsOn: ["sub-a"] }];
+  component.goScreen("fleet", { fleetLimit: 1 });
+  const first = component.renderVals();
+  expect(first.pageLabel).toBe("1 of 2 workflows shown");
+  first.selNext();
+  expect(component.state.sel).toBe("wf-a");
+  first.selNext();
+  expect(component.state.sel).toBe("wf-a");
+
+  first.loadMore();
+  const expanded = component.renderVals();
+  expanded.selPrev();
+  expect(component.state.sel).toBe("wf-b"); // Blocked appears first in the state view.
+  expanded.fleetViews.find(view => view.label === "Dependency tree").go();
+  const tree = component.renderVals();
+  tree.selPrev();
+  expect(component.state.sel).toBe("wf-a"); // The parent comes first in the tree.
+  tree.selNext();
+  expect(component.state.sel).toBe("wf-b");
+  expect(H.request).not.toHaveBeenCalled();
+});
+
+it("counts and navigates complete failure groups without offering an empty next page", () => {
+  const { component, H, workflow } = setup();
+  H.workflows = [
+    workflow,
+    { ...workflow, id: "wf-b", submissionId: "sub-b", state: "failed" },
+    { ...workflow, id: "wf-c", submissionId: "sub-c", state: "blocked" },
+  ];
+  component.goScreen("fleet", { fleetLimit: 1 });
+  component.renderVals().fleetViews.find(view => view.label === "By failure").go();
+  const failures = component.renderVals();
+  expect(failures.pageLabel).toBe("2 of 2 workflows shown");
+  expect(failures.pageHasMore).toBe(false);
+  failures.selNext();
+  expect(component.state.sel).toBe("wf-b");
+  failures.selNext();
+  failures.selNext();
+  expect(component.state.sel).toBe("wf-c");
+
+  failures.onQuery({ target: { value: "implementing" } });
+  const empty = component.renderVals();
+  expect(empty.pageLabel).toBe("0 of 0 workflows shown");
+  expect(empty.pageHasMore).toBe(false);
+  empty.selNext();
+  expect(component.state.sel).toBe("wf-c");
+  expect(H.request).not.toHaveBeenCalled();
+});
+
 it("keeps dependency cycles finite and quotes cleanup paths without forcing deletion", async () => {
   const { component, H, workflow, context } = setup();
   H.workflows = [{ ...workflow, dependsOn: ["sub-b"] }, { ...workflow, id: "wf-b", submissionId: "sub-b", dependsOn: ["sub-a"] }];
