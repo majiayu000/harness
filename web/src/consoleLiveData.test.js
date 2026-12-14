@@ -121,6 +121,48 @@ it("keeps the current invocation, hourly series, and snake-case stream events", 
   expect(context.HC.transcripts.get("retry-wf")).toEqual([{ t: "hello", c: "oklch(0.86 0.005 275)" }]);
 });
 
+it("aligns sparse token buckets with the server window and retains them between polls", async () => {
+  const { context, responses } = await setup();
+  const H = context.HC;
+  responses["/api/token-usage"] = {
+    window: { since: "2026-11-30T17:40:00Z", now: "2026-12-01T17:40:00Z", hours: 24 },
+    by_hour: {
+      "2026-12-01 17:00": { input_tokens: 100, output_tokens: 200, cache_read_tokens: 300, cache_create_tokens: 400 },
+      "2026-11-30 20:00": { output_tokens: 2_000_000 },
+    },
+  };
+  await H.refresh(true);
+  for (let poll = 0; poll < 2; poll++) {
+    if (poll) await H.refresh();
+    const { hourly, hourlyKeys } = H.X.usage;
+    expect(hourly).toHaveLength(25);
+    expect(hourly[0]).toBe(0);
+    expect(hourly[3]).toBe(2);
+    expect(hourly[24]).toBe(0.001);
+    expect(hourly.filter(Boolean)).toEqual([2, 0.001]);
+    expect(hourlyKeys[0]).toBe("2026-11-30 17:00");
+    expect(hourlyKeys[24]).toBe("2026-12-01 17:00");
+  }
+});
+
+it("keeps both partial hours of a full rolling day without inventing an absent series", async () => {
+  const { context, responses } = await setup();
+  const H = context.HC;
+  const window = { since: "2026-12-01T00:30:00+08:00", now: "2026-12-02T00:30:00+08:00", hours: 24 };
+  const by_hour = {};
+  for (let i = 0; i <= 24; i++) {
+    const key = new Date(Date.UTC(2026, 10, 30, 16 + i)).toISOString().slice(0, 13).replace("T", " ") + ":00";
+    by_hour[key] = { input_tokens: (i + 1) * 1_000_000 };
+  }
+  responses["/api/token-usage"] = { window, by_hour };
+  await H.refresh(true);
+  expect(H.X.usage.hourly).toEqual(Array.from({ length: 25 }, (_, i) => i + 1));
+  responses["/api/token-usage"] = { window, by_hour: {}, source_dir_missing: true };
+  await H.refresh(true);
+  expect(H.X.usage.hourly).toEqual([]);
+  expect(H.X.usage.hourlyKeys).toEqual([]);
+});
+
 it("shows local official quotas without inventing a Claude percentage", async () => {
   const { context, responses } = await setup();
   responses["/api/local-quotas"].sources = [

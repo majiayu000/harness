@@ -56,6 +56,29 @@ it("renders all v3 views from real state without fixture data or missing templat
   expect(html).not.toContain("localStorage");
 });
 
+it("shows the UTC hour and exact token count even for small hourly totals", () => {
+  const { component, H } = setup();
+  component.state.screen = "usage";
+  H.X.usage.hourly = [0, 0.0001];
+  H.X.usage.hourlyKeys = ["2026-12-01 16:00", "2026-12-01 17:00"];
+  const values = component.renderVals();
+  expect(values.hourly[1].tip).toBe("2026-12-01 17:00 UTC · 100 tokens");
+});
+
+it("keeps the current hour on the right and reports an extra leading partial hour separately", () => {
+  const { component, H } = setup();
+  component.state.screen = "usage";
+  H.X.usage.hourly = [5, ...Array(23).fill(0), 1];
+  H.X.usage.hourlyKeys = ["2026-11-30 17:00", ...Array(23).fill(""), "2026-12-01 17:00"];
+  H.X.usage.hourlySource = "Claude CLI session logs · last 24h";
+  const values = component.renderVals();
+  expect(values.hourly).toHaveLength(24);
+  expect(values.hourly[23]).toEqual({ h: "100%", tip: "2026-12-01 17:00 UTC · 1,000,000 tokens" });
+  expect(values.hourlyNote).toContain("first partial hour: 2026-11-30 17:00 UTC · 5,000,000 tokens");
+  H.X.usage.hourly[0] = 0;
+  expect(component.renderVals().hourlyNote).toBe(H.X.usage.hourlySource);
+});
+
 it("handles refresh ticks and selection changes without a previous-state argument", () => {
   const { component, H, workflow } = setup();
   component.state.vw = 920;

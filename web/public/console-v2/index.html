@@ -1086,10 +1086,17 @@ class Component extends DCLogic {
   extra(H, all, hist) {
     const X = H.X, s = this.state, fl = (a, b) => this.flash(a, b);
     const pick = (list, cur, key) => list.map(([k, label]) => ({ label, go: () => this.setF(key)(k), bg: cur === k ? 'var(--sel)' : 'transparent', fg: cur === k ? 'var(--ink)' : 'var(--muted)', bd: cur === k ? 'var(--accent)' : 'var(--line)' }));
-    const U = X.usage, hmax = Math.max(...U.hourly, 0.001);
+    const U = X.usage;
+    // The fixed grid holds 24 wall-clock hours. Report the extra leading
+    // partial hour separately instead of dropping it or wrapping a bar.
+    const visibleHours = U.hourly.slice(-24);
+    const hourOffset = U.hourly.length - visibleHours.length;
+    const hmax = Math.max(...visibleHours, 0.001);
     const usageStats = [['Tokens · 24h', U.tokens], ['Est. cost', U.cost], ['Turns', U.turns], ['Cache read', U.cache]].map(([k, v]) => ({ k, v }));
     const quotas = U.quotas.map(q => ({ ...q, w: typeof q.used === 'number' ? q.used + '%' : '0%', label: typeof q.used === 'number' ? q.used + '%' : '—', tone: q.status === 'unavailable' || q.status === 'stale' ? 'var(--fail)' : q.used >= 75 ? 'var(--warn)' : 'var(--run)' }));
-    const hourly = U.hourly.map(v => ({ h: Math.round(v / hmax * 100) + '%', tip: v.toFixed(1) + 'M' }));
+    const hourTip = i => (U.hourlyKeys?.[i] ? U.hourlyKeys[i] + ' UTC · ' : '') + Math.round(U.hourly[i] * 1_000_000).toLocaleString('en-US') + ' tokens';
+    const hourly = visibleHours.map((v, i) => ({ h: Math.round(v / hmax * 100) + '%', tip: hourTip(i + hourOffset) }));
+    const hourlyNote = hourly.length ? U.hourlySource + (hourOffset && U.hourly[0] ? ' · first partial hour: ' + hourTip(0) : '') : 'Hourly series unavailable';
     const usageTables = [['By project', U.byProject], ['By agent', U.byAgent], ['By model', U.byModel]].map(([title, rows]) => ({ title, rows: rows.map(([k, t, c, p]) => ({ k, t, c, w: p + '%' })) }));
 
     const gov = { active: 'var(--ok)', watch: 'var(--warn)', quarantine: 'var(--warn)', retired: 'var(--faint)' };
@@ -1128,7 +1135,7 @@ class Component extends DCLogic {
     return {
       isUsage: s.screen === 'usage', isLibrary: s.screen === 'library',
       openTask: () => this.openTask(),
-      usageStats, quotas, quotaNote: quotas.length ? 'Local records' : 'Unavailable', hourly, hourlyNote: hourly.length ? U.hourlySource : 'Hourly series unavailable', usageTables,
+      usageStats, quotas, quotaNote: quotas.length ? 'Local records' : 'Unavailable', hourly, hourlyNote, usageTables,
       skills, rules, ep, epCmd: s.epCmd, onEp: (e) => { this.epCheckSeq = (this.epCheckSeq || 0) + 1; this.setState({ epCmd: e.target.value, epResult: null }); }, evals,
       checkEp: async () => { const command = s.epCmd, seq = this.epCheckSeq = (this.epCheckSeq || 0) + 1; try { const result = await H.rpc('exec_policy_check', { command }); if (this.epCheckSeq !== seq || this.state.epCmd !== command) return; const decision = result.decision || 'no match'; this.setState({ epResult: { d: decision, why: result.matchedRules?.length ? result.matchedRules.length + ' matched rule(s)' : 'No configured rule matched this command.', tone: decision === 'forbidden' ? 'var(--fail)' : decision === 'prompt' ? 'var(--warn)' : decision === 'allow' ? 'var(--ok)' : 'var(--faint)' } }); } catch (error) { if (this.epCheckSeq === seq && this.state.epCmd === command) this.setState({ epResult: { d: 'Unavailable', why: error.message || String(error), tone: 'var(--fail)' } }); } },
       ruleProjects: H.projects, ruleProject, onRuleProject: (e) => { this.setState({ ruleProject: e.target.value }); void H.loadEvalRuns?.(e.target.value); },
