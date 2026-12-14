@@ -29,6 +29,59 @@ function setup() {
   return { context, H, workflow, component: new context.Component() };
 }
 
+function setupKeyboard() {
+  const { context, component } = setup();
+  let keydown;
+  context.setInterval = () => 1;
+  context.addEventListener = (name, listener) => { if (name === "keydown") keydown = listener; };
+  component.componentDidMount();
+  const press = (key, options = {}) => {
+    const preventDefault = vi.fn();
+    keydown({ key, target: { tagName: "INPUT" }, preventDefault, ...options });
+    return preventDefault;
+  };
+  return { component, press };
+}
+
+it("leaves candidate selection to the IME before handling palette keys", () => {
+  const { component, press } = setupKeyboard();
+  component.renderVals().openPal();
+  component.renderVals().onPal({ target: { value: "Fleet" } });
+  expect(component.renderVals().palItems[0].t).toBe("Fleet");
+  for (const composing of [{ isComposing: true }, { isComposing: false, keyCode: 229 }]) {
+    for (const key of ["Enter", "ArrowDown", "Escape"]) expect(press(key, composing)).not.toHaveBeenCalled();
+    expect(press("k", { ...composing, ctrlKey: true })).not.toHaveBeenCalled();
+    expect(component.state.pal).toBe("Fleet");
+    expect(component.state.palIdx).toBe(0);
+  }
+  expect(press("Enter")).toHaveBeenCalled();
+  expect(component.state.screen).toBe("fleet");
+  expect(component.state.pal).toBeNull();
+});
+
+it("leaves project picker navigation and typeahead to the native select", () => {
+  const { component, press } = setupKeyboard();
+  component.state.screen = "library";
+  component.renderVals();
+  for (const key of ["ArrowDown", "j", "2", "n"]) {
+    expect(press(key, { target: { tagName: "SELECT" } })).not.toHaveBeenCalled();
+  }
+  expect(component.state.sel).toBeNull();
+  expect(component.state.screen).toBe("library");
+  expect(component.state.form).toBeNull();
+  expect(press("ArrowDown", { target: { tagName: "BODY" } })).toHaveBeenCalled();
+  expect(component.state.sel).toBe("wf-a");
+});
+
+it("handles synthetic key events without an element target", () => {
+  const { component, press } = setupKeyboard();
+  component.renderVals().openPal();
+  press("Escape", { target: null });
+  expect(component.state.pal).toBeNull();
+  press("2", { target: null });
+  expect(component.state.screen).toBe("fleet");
+});
+
 it("renders all v3 views from real state without fixture data or missing template fields", () => {
   const { component, H, workflow } = setup();
   H.events = [{ id: "event-1", ts: "2026-09-26T01:00:00Z", hook: "review", tool: "test", decision: "pass", reason: "Checks passed", metadata: { task_id: "sub-a" } }];
@@ -56,6 +109,29 @@ it("renders all v3 views from real state without fixture data or missing templat
   expect(html).not.toContain("localStorage");
 });
 
+it("shows the UTC hour and exact token count even for small hourly totals", () => {
+  const { component, H } = setup();
+  component.state.screen = "usage";
+  H.X.usage.hourly = [0, 0.0001];
+  H.X.usage.hourlyKeys = ["2026-12-01 16:00", "2026-12-01 17:00"];
+  const values = component.renderVals();
+  expect(values.hourly[1].tip).toBe("2026-12-01 17:00 UTC · 100 tokens");
+});
+
+it("keeps the current hour on the right and reports an extra leading partial hour separately", () => {
+  const { component, H } = setup();
+  component.state.screen = "usage";
+  H.X.usage.hourly = [5, ...Array(23).fill(0), 1];
+  H.X.usage.hourlyKeys = ["2026-11-30 17:00", ...Array(23).fill(""), "2026-12-01 17:00"];
+  H.X.usage.hourlySource = "Claude CLI session logs · last 24h";
+  const values = component.renderVals();
+  expect(values.hourly).toHaveLength(24);
+  expect(values.hourly[23]).toEqual({ h: "100%", tip: "2026-12-01 17:00 UTC · 1,000,000 tokens" });
+  expect(values.hourlyNote).toContain("first partial hour: 2026-11-30 17:00 UTC · 5,000,000 tokens");
+  H.X.usage.hourly[0] = 0;
+  expect(component.renderVals().hourlyNote).toBe(H.X.usage.hourlySource);
+});
+
 it("handles refresh ticks and selection changes without a previous-state argument", () => {
   const { component, H, workflow } = setup();
   component.state.vw = 920;
@@ -73,6 +149,63 @@ it("handles refresh ticks and selection changes without a previous-state argumen
   expect(() => component.componentDidUpdate()).not.toThrow();
   expect(component.state.promptSel).toBe(0);
   expect(H.loadDetails).toHaveBeenLastCalledWith(expect.objectContaining({ id: "wf-b" }));
+});
+
+it("keeps the selected History prompt when the first active workflow arrives", () => {
+  const { component, H, workflow } = setup();
+  H.workflows = [];
+  const completed = { ...workflow, id: "old", submissionId: "old-sub", state: "done", terminal: true };
+  H.history = [completed];
+  H.details.set("old", { prompts: [{ prompt: "First" }, { prompt: "Second" }] });
+  component.goScreen("history");
+  component.renderVals().hist[0].select();
+  component.componentDidUpdate();
+  component.renderVals().promptRows[1].pick();
+  component.componentDidUpdate();
+
+  H.loadDetails.mockClear();
+  H.workflows = [workflow];
+  component.componentDidUpdate();
+  component.componentDidUpdate();
+  const view = component.renderVals();
+  expect(view.s.id).toBe("old");
+  expect(view.promptPreview).toEqual(["Second"]);
+  expect(H.loadDetails).not.toHaveBeenCalledWith(workflow);
+});
+
+it("respects the narrow-screen inspector when widening or losing a row", () => {
+  for (const outcome of ["keep", "close", "remove"]) {
+    const { component, H, workflow } = setup();
+    H.workflows.push({ ...workflow, id: "wf-b", submissionId: "sub-b" });
+    component.goScreen("fleet", { vw: 920 });
+    component.renderVals().fleetGroups[0].rows[1].select();
+    component.componentDidUpdate();
+    if (outcome === "close") {
+      component.renderVals().closeSel();
+      component.componentDidUpdate();
+    }
+    if (outcome === "remove") H.workflows = [workflow];
+    component.setState({ vw: 1280 });
+    component.componentDidUpdate();
+    const view = component.renderVals();
+    expect(view.hasSel).toBe(outcome === "keep");
+    if (view.hasSel) expect(view.s.id).toBe("wf-b");
+    expect(H.loadDetails).not.toHaveBeenCalledWith(workflow);
+  }
+});
+
+it("still selects the first inbox workflow once if no selection was made", () => {
+  const { component, H, workflow } = setup();
+  component.setState({ vw: 920 });
+  component.componentDidUpdate();
+  expect(component.state.sel).toBeNull();
+  H.workflows.push({ ...workflow, id: "wf-b", submissionId: "sub-b", inbox: { kind: "blocked", actions: [] } });
+  component.setState({ vw: 1280 });
+  component.componentDidUpdate();
+  expect(component.state.sel).toBe("wf-b");
+  H.workflows = [workflow];
+  component.componentDidUpdate();
+  expect(component.renderVals().hasSel).toBe(false);
 });
 
 it("confirms and records the exact approval request rather than the first request", async () => {
@@ -188,6 +321,39 @@ it("keeps dependency cycles finite and quotes cleanup paths without forcing dele
   await component.copy(command, "Cleanup copied");
   expect(context.navigator.clipboard.writeText).toHaveBeenCalledWith(command);
   expect(H.request).not.toHaveBeenCalled();
+});
+
+it("counts each workflow once in the palette and keeps distinct runs of the same issue", () => {
+  const { component, H, workflow } = setup();
+  H.history = Array.from({ length: 11 }, (_, i) => ({
+    ...workflow, id: "wf-" + i, submissionId: "sub-" + i, state: i < 5 ? "failed" : "done", terminal: true,
+  }));
+  H.workflows = H.history.slice(0, 5).map(w => ({ ...w, terminal: false }));
+  component.state.sel = "wf-0";
+  component.renderVals().openPal();
+  expect(component.renderVals().palItems.some(item => item.group === "Workflow")).toBe(false);
+  component.renderVals().onPal({ target: { value: " REPO#42 " } });
+  const { palItems, runs } = component.renderVals();
+
+  expect(palItems).toHaveLength(10);
+  for (const item of palItems) item.run();
+  expect(H.loadDetails.mock.calls.map(([w]) => w.id)).toEqual(H.history.slice(0, 10).map(w => w.id));
+  expect(H.loadDetails.mock.calls[0][0].terminal).toBe(false);
+  expect(component.state.sel).toBe("wf-9");
+  expect(runs.map(row => row.why)).toEqual(H.history.map(w => w.title + " · " + w.id));
+  expect(H.request).not.toHaveBeenCalled();
+});
+
+it("keeps unrelated history matches with no workflow ID separate", () => {
+  const { component, H, workflow } = setup();
+  H.workflows = [];
+  H.history = ["first", "second"].map(title => ({
+    ...workflow, id: undefined, submissionId: title, title, state: "done", terminal: true,
+  }));
+  component.renderVals().onPal({ target: { value: "repo#42" } });
+  expect(component.renderVals().palItems.map(item => item.t)).toEqual([
+    "owner/repo#42 · first", "owner/repo#42 · second",
+  ]);
 });
 
 it("shows partial errors and empty onboarding without inventing history or usage", () => {

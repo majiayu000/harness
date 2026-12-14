@@ -163,15 +163,31 @@
     });
   }
 
+  function usageHourKeys(usage) {
+    const recorded = Object.keys(usage.by_hour).sort();
+    const since = Date.parse(usage.window?.since);
+    const now = Date.parse(usage.window?.now);
+    // Older responses may not include a window. Never infer one from the client clock.
+    if (!recorded.length || !(since <= now && now - since <= 86_400_000)) return recorded.slice(-24);
+
+    // The API emits only occupied UTC hours. A rolling day can touch 25 buckets,
+    // including a partial hour at each end.
+    const hours = [];
+    for (let t = Math.floor(since / 3_600_000) * 3_600_000; t <= now; t += 3_600_000) {
+      hours.push(new Date(t).toISOString().slice(0, 13).replace('T', ' ') + ':00');
+    }
+    return recorded.every(key => hours.includes(key)) ? hours : recorded.slice(-24);
+  }
+
   function mapUsage(usage) {
     const summary = usage?.summary;
     if (!summary) return;
-    const { hourly, hourlySource, quotas } = H.X.usage;
+    const { hourly, hourlyKeys, hourlySource, quotas } = H.X.usage;
     const group = (rows) => (rows || []).map(row => [row.name, formatInt(row.total_tokens), formatCost(row.estimated_cost_usd), summary.total_tokens ? Math.round(100 * row.total_tokens / summary.total_tokens) : 0]);
     H.X.usage = {
       tokens: formatInt(summary.total_tokens), cost: formatCost(summary.estimated_cost_usd), turns: summary.request_count,
       cache: summary.total_tokens ? Math.round(100 * (summary.cache_read_input_tokens || 0) / summary.total_tokens) + '%' : '—',
-      hourly, hourlySource, quotas, byProject: group(usage.tokens_by_project), byAgent: group(usage.tokens_by_agent), byModel: group(usage.tokens_by_model),
+      hourly, hourlyKeys, hourlySource, quotas, byProject: group(usage.tokens_by_project), byAgent: group(usage.tokens_by_agent), byModel: group(usage.tokens_by_model),
     };
   }
 
@@ -224,8 +240,9 @@
     if (usage) { mapUsage(usage); H.costNote = usage.cost?.message || ''; if (usage.cost?.configured === false) H.X.usage.cost = 'not priced'; }
     if (localQuotas) mapQuotas(localQuotas);
     if (tokenUsage?.by_hour) {
-      H.X.usage.hourly = Object.keys(tokenUsage.by_hour).sort().slice(-24).map(key => {
-        const bucket = tokenUsage.by_hour[key];
+      H.X.usage.hourlyKeys = usageHourKeys(tokenUsage);
+      H.X.usage.hourly = H.X.usage.hourlyKeys.map(key => {
+        const bucket = tokenUsage.by_hour[key] || {};
         return ((bucket.input_tokens || 0) + (bucket.output_tokens || 0) + (bucket.cache_read_tokens || 0) + (bucket.cache_create_tokens || 0)) / 1_000_000;
       });
       H.X.usage.hourlySource = 'Claude CLI session logs · last 24h';
@@ -298,7 +315,10 @@
   H.contexts = new Map();
   H.events = [];
   H.eventsLoading = true;
+  let eventRequestSeq = 0;
   H.loadEvents = async () => {
+    // A post-action query can overlap the periodic refresh.
+    const sequence = ++eventRequestSeq;
     H.eventsLoading = true;
     refreshView();
     try {
@@ -306,11 +326,15 @@
       const since = new Date(dayAgo).toISOString();
       // Query the whole recent window: timestamps can precede commit order.
       const incoming = await H.rpc('event_query', { filters: { since } }, 15_000);
+      if (sequence !== eventRequestSeq) return;
       H.events = [...new Map([...H.events, ...incoming].map(event => [event.id, event])).values()]
         .filter(event => new Date(event.ts).getTime() >= dayAgo)
         .sort((a, b) => new Date(b.ts) - new Date(a.ts)).slice(0, 200);
       H.eventsError = null;
-    } catch (error) { H.eventsError = error.message || String(error); }
+    } catch (error) {
+      if (sequence !== eventRequestSeq) return;
+      H.eventsError = error.message || String(error);
+    }
     H.eventsLoading = false;
     refreshView();
   };

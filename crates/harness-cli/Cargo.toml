@@ -1,5 +1,6 @@
 [package]
 name = "harness-cli"
+default-run = "harness"
 version.workspace = true
 edition.workspace = true
 description = "Command-line interface for the Harness agent orchestration layer"

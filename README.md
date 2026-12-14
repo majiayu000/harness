@@ -39,6 +39,7 @@ installation and operation paths.
 
 | Your task | Start here | Prerequisite or boundary |
 |---|---|---|
+| Try a plan without an agent | [Offline plan demo](#offline-plan-demo) | Just the built `harness` binary and Bash. No model, Docker, or database required. |
 | Run one coding-agent task | [Single-agent quickstart](#quickstart-run-one-agent-task) | Docker, the runtime/proxy images, and explicit provider credentials and hosts. No fleet server is needed. |
 | Operate a fleet and dashboard | [Fleet setup](#level-up-the-fleet-control-plane) | Postgres and API authentication; the server is separate from a one-shot command. |
 | Submit work through the runtime | [Submission API](#workflow-runtime-submissions) and [API contract](docs/api-contract.md) | Submit the registered project/workflow rather than treating legacy tasks as the runtime API. |
@@ -86,6 +87,29 @@ cargo build --release -p harness-cli
 
 `harness --version`, `harness -V`, and `harness version` print this binary's
 package version. They do not need a server config, database, or provider.
+
+### Offline plan demo
+
+From the checkout root, try a Markdown plan before setting up a provider.
+This Bash example uses the binary built from this checkout and runs in a new
+temporary directory. An older prebuilt binary may report a different status.
+
+```bash
+(
+  set -eu
+  harness="$PWD/target/release/harness"
+  demo=$(mktemp -d)
+  cd "$demo"
+  printf '# Offline demo\n' > spec.md
+  "$harness" plan init spec.md
+  "$harness" plan status ./exec-plan-*.md
+  printf 'Demo files: %s\n' "$demo"
+)
+```
+
+Look for `Status: Draft` and `Progress: 0/0`. Open the generated Markdown file
+in the printed directory to inspect the plan. This creates and reads a plan;
+it does not run an agent or complete a task.
 
 ### Preflight
 
@@ -483,11 +507,9 @@ cargo run -p harness-cli -- gc run .
 
 # Skill discovery
 cargo run -p harness-cli -- skill list
-
-# ExecPlan lifecycle
-cargo run -p harness-cli -- plan init ./spec.md
-cargo run -p harness-cli -- plan status ./exec-plan-<id>.md
 ```
+
+For `plan init` and `plan status`, see the [offline plan demo](#offline-plan-demo).
 
 ## Configuration
 
