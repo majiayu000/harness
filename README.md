@@ -318,28 +318,30 @@ server and development setup.
 - A GitHub token for issue/PR automation. Use `gh auth login`, `GITHUB_TOKEN`,
   `GH_TOKEN`, or `server.github_token`.
 
-### Rust API Facade
+### Rust workspace imports
 
-For Rust consumers inside the repository or embedded integrations, `harness-api`
-provides a curated stable import surface over the lower-level crates:
+Use the workspace crates directly for in-tree integrations. These are internal
+APIs. Similarly named packages on crates.io may be unrelated to this project;
+see the [distribution notes](RELEASING.md#publishing-to-cratesio-optional).
+
+With `harness-exec` and `anyhow` as dependencies, this example prints a draft
+plan without starting an agent:
 
 ```rust
 use std::path::Path;
 
-use harness_api::core::SessionId;
-use harness_api::exec::ExecPlan;
-use harness_api::protocol::INTERNAL_ERROR;
-use harness_api::sandbox::{SandboxMode, SandboxSpec};
+use harness_exec::plan::ExecPlan;
 
-let _session = SessionId::new();
-let _plan = ExecPlan::from_spec("# Demo", Path::new(".")).expect("plan");
-let _sandbox = SandboxSpec::new(SandboxMode::ReadOnly, ".");
-let _code = INTERNAL_ERROR;
+fn main() -> anyhow::Result<()> {
+    let plan = ExecPlan::from_spec("# Offline demo", Path::new("."))?;
+    print!("{}", plan.to_markdown());
+    Ok(())
+}
 ```
 
-The facade groups the stable parts of `harness-core`, `harness-protocol`,
-`harness-sandbox`, and `harness-exec` under one crate without forcing callers to
-track internal crate layout changes.
+Other workspace imports include `harness_core::SessionId`,
+`harness_protocol::INTERNAL_ERROR`, `harness_core::config::agents::SandboxMode`,
+and `harness_sandbox::SandboxSpec`.
 
 ### Database Setup
 
@@ -782,10 +784,13 @@ the scheduling and lifecycle authority.
 | `harness-protocol` | JSON-RPC method definitions, envelopes, notifications, codecs |
 | `harness-server` | App Server runtime (HTTP + stdio + WebSocket), routing, handlers, and workflow-runtime integration |
 | `harness-agents` | Agent adapters (Claude CLI, Codex CLI, Anthropic API) and registry |
+| `harness-sandbox` | Sandbox and isolation primitives for agent execution |
 | `harness-gc` | Signal detection and draft remediation generation/adoption |
 | `harness-rules` | Rule loading/parsing, Starlark execution policy engine |
 | `harness-skills` | Skill discovery, deduplication, search, and persistence |
 | `harness-exec` | ExecPlan model plus Markdown serialization/deserialization |
+| `harness-context` | Deterministic context composition for agent tasks |
+| `harness-workflow` | Workflow lifecycle, scheduling, recovery, and plan persistence |
 | `harness-observe` | Event storage, quality grading, health/stat aggregation, OTLP export |
 | `harness-cli` | `harness` binary with exec/gc/rule/skill/plan commands; `serve`/`reconcile` are behind the default `server` feature |
 
