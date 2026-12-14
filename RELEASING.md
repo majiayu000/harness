@@ -100,7 +100,7 @@ The remainder of this section documents the procedure should that decision chang
    generic and may already be taken by other projects:
    ```bash
    for c in harness-core harness-exec harness-observe harness-protocol harness-rules \
-            harness-sandbox harness-skills harness-workflow harness-agents harness-api \
+            harness-sandbox harness-skills harness-workflow harness-agents harness-context \
             harness-gc harness-server harness-cli; do
      printf "%s -> " "$c"; curl -s -o /dev/null -w "%{http_code}\n" "https://crates.io/api/v1/crates/$c"
    done
@@ -116,7 +116,7 @@ between crates. The order for the current workspace is:
 ```
 1. harness-core        8. harness-workflow
 2. harness-exec        9. harness-agents
-3. harness-observe    10. harness-api
+3. harness-observe    10. harness-context
 4. harness-protocol   11. harness-gc
 5. harness-rules      12. harness-server
 6. harness-sandbox    13. harness-cli
