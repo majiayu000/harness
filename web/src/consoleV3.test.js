@@ -29,6 +29,59 @@ function setup() {
   return { context, H, workflow, component: new context.Component() };
 }
 
+function setupKeyboard() {
+  const { context, component } = setup();
+  let keydown;
+  context.setInterval = () => 1;
+  context.addEventListener = (name, listener) => { if (name === "keydown") keydown = listener; };
+  component.componentDidMount();
+  const press = (key, options = {}) => {
+    const preventDefault = vi.fn();
+    keydown({ key, target: { tagName: "INPUT" }, preventDefault, ...options });
+    return preventDefault;
+  };
+  return { component, press };
+}
+
+it("leaves candidate selection to the IME before handling palette keys", () => {
+  const { component, press } = setupKeyboard();
+  component.renderVals().openPal();
+  component.renderVals().onPal({ target: { value: "Fleet" } });
+  expect(component.renderVals().palItems[0].t).toBe("Fleet");
+  for (const composing of [{ isComposing: true }, { isComposing: false, keyCode: 229 }]) {
+    for (const key of ["Enter", "ArrowDown", "Escape"]) expect(press(key, composing)).not.toHaveBeenCalled();
+    expect(press("k", { ...composing, ctrlKey: true })).not.toHaveBeenCalled();
+    expect(component.state.pal).toBe("Fleet");
+    expect(component.state.palIdx).toBe(0);
+  }
+  expect(press("Enter")).toHaveBeenCalled();
+  expect(component.state.screen).toBe("fleet");
+  expect(component.state.pal).toBeNull();
+});
+
+it("leaves project picker navigation and typeahead to the native select", () => {
+  const { component, press } = setupKeyboard();
+  component.state.screen = "library";
+  component.renderVals();
+  for (const key of ["ArrowDown", "j", "2", "n"]) {
+    expect(press(key, { target: { tagName: "SELECT" } })).not.toHaveBeenCalled();
+  }
+  expect(component.state.sel).toBeNull();
+  expect(component.state.screen).toBe("library");
+  expect(component.state.form).toBeNull();
+  expect(press("ArrowDown", { target: { tagName: "BODY" } })).toHaveBeenCalled();
+  expect(component.state.sel).toBe("wf-a");
+});
+
+it("handles synthetic key events without an element target", () => {
+  const { component, press } = setupKeyboard();
+  component.renderVals().openPal();
+  press("Escape", { target: null });
+  expect(component.state.pal).toBeNull();
+  press("2", { target: null });
+  expect(component.state.screen).toBe("fleet");
+});
+
 it("renders all v3 views from real state without fixture data or missing template fields", () => {
   const { component, H, workflow } = setup();
   H.events = [{ id: "event-1", ts: "2026-09-26T01:00:00Z", hook: "review", tool: "test", decision: "pass", reason: "Checks passed", metadata: { task_id: "sub-a" } }];
