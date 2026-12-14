@@ -98,6 +98,63 @@ it("handles refresh ticks and selection changes without a previous-state argumen
   expect(H.loadDetails).toHaveBeenLastCalledWith(expect.objectContaining({ id: "wf-b" }));
 });
 
+it("keeps the selected History prompt when the first active workflow arrives", () => {
+  const { component, H, workflow } = setup();
+  H.workflows = [];
+  const completed = { ...workflow, id: "old", submissionId: "old-sub", state: "done", terminal: true };
+  H.history = [completed];
+  H.details.set("old", { prompts: [{ prompt: "First" }, { prompt: "Second" }] });
+  component.goScreen("history");
+  component.renderVals().hist[0].select();
+  component.componentDidUpdate();
+  component.renderVals().promptRows[1].pick();
+  component.componentDidUpdate();
+
+  H.loadDetails.mockClear();
+  H.workflows = [workflow];
+  component.componentDidUpdate();
+  component.componentDidUpdate();
+  const view = component.renderVals();
+  expect(view.s.id).toBe("old");
+  expect(view.promptPreview).toEqual(["Second"]);
+  expect(H.loadDetails).not.toHaveBeenCalledWith(workflow);
+});
+
+it("respects the narrow-screen inspector when widening or losing a row", () => {
+  for (const outcome of ["keep", "close", "remove"]) {
+    const { component, H, workflow } = setup();
+    H.workflows.push({ ...workflow, id: "wf-b", submissionId: "sub-b" });
+    component.goScreen("fleet", { vw: 920 });
+    component.renderVals().fleetGroups[0].rows[1].select();
+    component.componentDidUpdate();
+    if (outcome === "close") {
+      component.renderVals().closeSel();
+      component.componentDidUpdate();
+    }
+    if (outcome === "remove") H.workflows = [workflow];
+    component.setState({ vw: 1280 });
+    component.componentDidUpdate();
+    const view = component.renderVals();
+    expect(view.hasSel).toBe(outcome === "keep");
+    if (view.hasSel) expect(view.s.id).toBe("wf-b");
+    expect(H.loadDetails).not.toHaveBeenCalledWith(workflow);
+  }
+});
+
+it("still selects the first inbox workflow once if no selection was made", () => {
+  const { component, H, workflow } = setup();
+  component.setState({ vw: 920 });
+  component.componentDidUpdate();
+  expect(component.state.sel).toBeNull();
+  H.workflows.push({ ...workflow, id: "wf-b", submissionId: "sub-b", inbox: { kind: "blocked", actions: [] } });
+  component.setState({ vw: 1280 });
+  component.componentDidUpdate();
+  expect(component.state.sel).toBe("wf-b");
+  H.workflows = [workflow];
+  component.componentDidUpdate();
+  expect(component.renderVals().hasSel).toBe(false);
+});
+
 it("confirms and records the exact approval request rather than the first request", async () => {
   const { component, H, workflow } = setup();
   workflow.approvals = [{ id: "approval-1", action: "cargo test" }, { id: "approval-2", action: "git push" }];
