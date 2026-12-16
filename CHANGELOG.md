@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-16
+
+### Changed
+
+- **release:** a stable release is marked latest only after its binaries are
+  uploaded, so the previous complete release stays latest while builds run
+  (#2179).
+- **ci:** workspace and server tests run in two parallel lanes with the same
+  coverage, time limits and required checks (#2184).
+- **ci:** removed release-plz; releases follow RELEASING.md (#2193).
+
+### Fixed
+
+- **security:** update serde_json to 1.0.157, url to 2.5.9 and
+  form_urlencoded to 1.2.3 (#2184).
+- **cli:** reading a Markdown plan keeps its saved status (Draft, Completed,
+  Abandoned); a missing plan exits nonzero and read errors include the path
+  (#2180).
+- **console:** Fleet navigation and counts follow the rows actually shown
+  (#2186); hourly token usage is aligned to the server's 24-hour window
+  (#2185); the inspector keeps its selection across refreshes and resizes
+  (#2187); a slow, older Events query no longer overrides a newer result
+  (#2188); keyboard shortcuts leave IME composition and the project picker
+  alone (#2189); failed workflows are no longer counted twice in palette
+  results (#2190).
+- **docs:** release binary backfill is limited to tags that ship the packaging
+  script, the README names sha256sum for Linux installs, and the README imports
+  and crate inventory match the current workspace (#2178, #2182); the Keep
+  layer points at fibo (#2176).
+
 ## [0.7.2] - 2026-11-13
 
 ### Added
@@ -159,7 +189,8 @@ workflow runtime (dispatcher / worker / reducer / validator / store / sweepers).
 - Added crate metadata (`description`, `license`, `repository`) and internal
   dependency versions across the workspace so the crates can be published.
 
-[Unreleased]: https://github.com/majiayu000/harness/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/majiayu000/harness/compare/v0.7.3...HEAD
+[0.7.3]: https://github.com/majiayu000/harness/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/majiayu000/harness/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/majiayu000/harness/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/majiayu000/harness/compare/v0.6.34...v0.7.0
