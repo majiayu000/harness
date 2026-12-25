@@ -207,7 +207,7 @@ pub async fn build_app_state(server: Arc<HarnessServer>) -> anyhow::Result<AppSt
         .iter()
         .map(|(_, source)| source.name().to_string())
         .collect();
-    let intake_bindings = server.build_intake_binding_registry(&routed_sources)?;
+    server.validate_intake_bindings(&routed_sources)?;
 
     // Phase 5: services — interceptor stack, service layer, runtime host/project-cache
     // managers, snapshot restore, recovery validator spawn.
@@ -354,7 +354,6 @@ pub async fn build_app_state(server: Arc<HarnessServer>) -> anyhow::Result<AppSt
                 github_poller_repos,
                 completion_callback: intake.completion_callback,
                 token_dispatch_counters: IntakeServices::new_token_dispatch_counters(),
-                intake_bindings,
             }
         },
         project_svc: services.project_svc,

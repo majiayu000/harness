@@ -2,7 +2,9 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use harness_core::config::isolation::IsolationTrustClass;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::http::AppState;
@@ -100,6 +102,9 @@ impl IntakeSourceRegistration {
 pub struct IntakeOrchestrator {
     sources: Vec<IntakeSourceRegistration>,
     poll_interval: Duration,
+    /// Repos, with their project, whose last readable WORKFLOW.md declared an
+    /// intake binding.
+    bound_repos: Mutex<HashSet<(String, PathBuf)>>,
 }
 
 impl IntakeOrchestrator {
@@ -114,7 +119,25 @@ impl IntakeOrchestrator {
         Self {
             sources,
             poll_interval,
+            bound_repos: Mutex::default(),
         }
+    }
+
+    /// Whether a repo that had a binding when it last had issues has lost it.
+    /// An editor or a git checkout can leave the file empty or absent for a
+    /// moment, so the caller waits one tick before it treats the binding as
+    /// removed.
+    fn binding_just_disappeared(&self, repo: &str, project_root: &Path, has_binding: bool) -> bool {
+        let key = (repo.to_string(), project_root.to_path_buf());
+        let mut bound = self
+            .bound_repos
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if has_binding {
+            bound.insert(key);
+            return false;
+        }
+        bound.remove(&key)
     }
 
     /// Spawn the poll loop as a background task. No-op if there are no sources.
@@ -190,6 +213,14 @@ impl IntakeOrchestrator {
             return;
         }
 
+        // The sources an intake binding may name, as validated at startup.
+        let routed_sources = state
+            .intake
+            .github_pollers
+            .iter()
+            .map(|source| source.name().to_string())
+            .collect();
+
         // 2. Dispatch uncovered issues for each repo in parallel.
         let mut handles = Vec::new();
         for (repo, issues) in by_repo {
@@ -213,18 +244,100 @@ impl IntakeOrchestrator {
                     );
                 }
             }
+            // Read the binding from the project's current WORKFLOW.md, so an edit
+            // applies from the next tick. If it cannot be read, leave the issues
+            // for a later tick: dispatching them now could send one that belongs
+            // to the declarative definition down the default path.
+            let binding = match binding::load_intake_binding(&project_root, &routed_sources) {
+                Ok(binding) => binding,
+                Err(error) => {
+                    tracing::error!(
+                        repo,
+                        project = %project_root.display(),
+                        skipped_issues = issues.len(),
+                        "intake: invalid WORKFLOW.md, skipping this project's issues until it is fixed: {error}"
+                    );
+                    record_intake_idle(state, &project_id, Some(&repo), 0).await;
+                    continue;
+                }
+            };
+            if self.binding_just_disappeared(&repo, &project_root, binding.is_some()) {
+                tracing::warn!(
+                    repo,
+                    project = %project_root.display(),
+                    skipped_issues = issues.len(),
+                    "intake: WORKFLOW.md no longer declares an intake binding; its issues use the default path from the next tick"
+                );
+                record_intake_idle(state, &project_id, Some(&repo), 0).await;
+                continue;
+            }
+            let live_subjects = match declarative_routing::live_declarative_subjects(
+                state,
+                issues.iter().map(|(_, issue)| issue),
+            )
+            .await
+            {
+                Ok(live_subjects) => live_subjects,
+                Err(error) => {
+                    tracing::warn!(
+                        repo,
+                        "intake: failed to look up live declarative workflows, skipping this tick: {error}"
+                    );
+                    record_intake_idle(state, &project_id, Some(&repo), 0).await;
+                    continue;
+                }
+            };
             let mut uncovered_issues = Vec::new();
             for (source, issue) in issues {
                 // GH-1656: declarative intake routing runs first and is
-                // exclusive — a matched issue never reaches the github path.
-                if declarative_routing::route_declarative_intake(
-                    state,
-                    &project_root,
-                    &source,
-                    &issue,
-                )
-                .await
-                {
+                // exclusive: a routed issue never reaches the github path. An
+                // issue that either path has taken stays there, whatever the
+                // edited labels say now.
+                let live_definition = declarative_routing::declarative_intake_subject_key(&issue)
+                    .ok()
+                    .and_then(|subject_key| live_subjects.get(&subject_key));
+                let matched = binding.as_ref().filter(|binding| binding.matches(&issue));
+                if let Some(binding) = matched {
+                    let taken_by_issue_workflow = match declarative_routing::has_issue_workflow(
+                        state,
+                        &project_root,
+                        &project_id,
+                        &issue,
+                    )
+                    .await
+                    {
+                        Ok(taken) => taken,
+                        Err(error) => {
+                            tracing::warn!(
+                                repo,
+                                external_id = issue.external_id,
+                                "intake: failed to look up the issue workflow, skipping this tick: {error}"
+                            );
+                            continue;
+                        }
+                    };
+                    if live_definition.is_some() || !taken_by_issue_workflow {
+                        declarative_routing::route_declarative_intake(
+                            state,
+                            &project_root,
+                            &source,
+                            &issue,
+                            binding,
+                            live_definition.is_some(),
+                        )
+                        .await;
+                        continue;
+                    }
+                } else if let Some(definition_id) = live_definition {
+                    declarative_routing::audit(
+                        state,
+                        &issue,
+                        source.name(),
+                        definition_id,
+                        "suppressed_live",
+                        None,
+                    )
+                    .await;
                     continue;
                 }
                 let Some(issue_number) = github_direct_issue_number(source.name(), &issue) else {
@@ -574,5 +687,253 @@ mod tests {
             intake_repo_key("feishu", Some("Team/Channel")),
             "Team/Channel"
         );
+    }
+}
+
+/// Poll ticks around a WORKFLOW.md edit: the next tick routes by the edited
+/// binding, and an unreadable file never sends work down the default path.
+#[cfg(test)]
+mod live_binding_tests {
+    use super::*;
+
+    const DEFINITION_ID: &str = "live_intake_flow";
+
+    /// Hands out the issues of the current tick and records which were dispatched.
+    struct FakeSource {
+        name: &'static str,
+        issues: Mutex<Vec<IncomingIssue>>,
+        handled: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl IntakeSource for FakeSource {
+        fn name(&self) -> &str {
+            self.name
+        }
+
+        async fn poll(&self) -> anyhow::Result<Vec<IncomingIssue>> {
+            Ok(std::mem::take(
+                &mut *self.issues.lock().expect("issues lock"),
+            ))
+        }
+
+        async fn mark_dispatched(&self, external_id: &str, _: &TaskId) -> anyhow::Result<()> {
+            self.record(external_id);
+            Ok(())
+        }
+
+        async fn unmark_dispatched(&self, external_id: &str) {
+            self.record(external_id);
+        }
+
+        async fn on_task_complete(&self, _: &str, _: &TaskCompletionResult) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl FakeSource {
+        fn record(&self, external_id: &str) {
+            self.handled
+                .lock()
+                .expect("handled lock")
+                .push(external_id.to_string());
+        }
+    }
+
+    fn issue(external_id: &str, label: &str) -> IncomingIssue {
+        IncomingIssue {
+            source: "fake".to_string(),
+            external_id: external_id.to_string(),
+            identifier: external_id.to_string(),
+            title: "fixture".to_string(),
+            description: None,
+            repo: None,
+            url: None,
+            priority: None,
+            labels: vec![label.to_string()],
+            created_at: None,
+            author_trust_class: IsolationTrustClass::Trusted,
+            project_root: None,
+        }
+    }
+
+    fn write_workflow(project_root: &Path, source: &str, label: &str) -> anyhow::Result<()> {
+        std::fs::write(
+            project_root.join("WORKFLOW.md"),
+            format!(
+                "---
+definition:
+  id: {DEFINITION_ID}
+  initial: checking
+  states:
+    checking: {{ activity: check, on_success: done }}
+    blocked: {{ progress: operator_gate }}
+  terminal: {{ done: succeeded, failed: failed, cancelled: cancelled }}
+  intake:
+    source: {source}
+    filter: {{ labels: [{label}] }}
+    max_active_instances: 8
+activities:
+  check: {{ prompt: Check it. }}
+---
+Live intake fixture.
+"
+            ),
+        )?;
+        Ok(())
+    }
+
+    struct Fixture {
+        state: Arc<AppState>,
+        source: Arc<FakeSource>,
+        orchestrator: IntakeOrchestrator,
+    }
+
+    impl Fixture {
+        async fn new(project_root: &Path, name: &'static str) -> anyhow::Result<Self> {
+            let source = Arc::new(FakeSource {
+                name,
+                issues: Mutex::default(),
+                handled: Mutex::default(),
+            });
+            let mut state = crate::test_helpers::make_test_state_with_registry(
+                project_root,
+                harness_agents::registry::AgentRegistry::new("test"),
+            )
+            .await?;
+            state.intake.github_pollers = vec![source.clone()];
+            let orchestrator = IntakeOrchestrator::new(
+                vec![IntakeSourceRegistration::new(source.clone(), None)],
+                Duration::ZERO,
+                None,
+                Duration::ZERO,
+                Duration::ZERO,
+                Duration::ZERO,
+            );
+            Ok(Self {
+                state: Arc::new(state),
+                source,
+                orchestrator,
+            })
+        }
+
+        /// Run one poll tick that finds `issue`. Returns whether any path took it,
+        /// and whether it runs under the declarative definition.
+        async fn tick(&self, issue: IncomingIssue) -> anyhow::Result<(bool, bool)> {
+            let external_id = issue.external_id.clone();
+            *self.source.issues.lock().expect("issues lock") = vec![issue];
+            self.orchestrator.poll_tick(&self.state).await;
+            let taken = std::mem::take(&mut *self.source.handled.lock().expect("handled lock"));
+            let store = self
+                .state
+                .core
+                .workflow_runtime_store
+                .as_ref()
+                .expect("test state has a runtime store");
+            let routed = store
+                .list_nonterminal_instances_by_definition(DEFINITION_ID, None, None)
+                .await?
+                .iter()
+                .any(|instance| {
+                    instance
+                        .subject
+                        .subject_key
+                        .ends_with(&format!(":{external_id}"))
+                });
+            Ok((taken == [external_id], routed))
+        }
+    }
+
+    const ROUTED: (bool, bool) = (true, true);
+    const DEFAULT_PATH: (bool, bool) = (true, false);
+    const LEFT_FOR_LATER: (bool, bool) = (false, false);
+
+    #[tokio::test]
+    async fn edited_labels_apply_on_the_next_tick() -> anyhow::Result<()> {
+        if !crate::test_helpers::db_tests_enabled().await {
+            return Ok(());
+        }
+        let project = tempfile::tempdir()?;
+        let fixture = Fixture::new(project.path(), "fake").await?;
+
+        write_workflow(project.path(), "fake", "docs")?;
+        assert_eq!(fixture.tick(issue("A-1", "docs")).await?, ROUTED);
+        assert_eq!(fixture.tick(issue("A-2", "review")).await?, DEFAULT_PATH);
+
+        write_workflow(project.path(), "fake", "review")?;
+        assert_eq!(fixture.tick(issue("A-3", "review")).await?, ROUTED);
+        assert_eq!(fixture.tick(issue("A-4", "docs")).await?, DEFAULT_PATH);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn invalid_workflow_file_leaves_issues_for_a_later_tick() -> anyhow::Result<()> {
+        if !crate::test_helpers::db_tests_enabled().await {
+            return Ok(());
+        }
+        let project = tempfile::tempdir()?;
+        let fixture = Fixture::new(project.path(), "fake").await?;
+
+        std::fs::write(
+            project.path().join("WORKFLOW.md"),
+            "---\ndefinition: [\n---\n",
+        )?;
+        assert_eq!(fixture.tick(issue("A-1", "docs")).await?, LEFT_FOR_LATER);
+
+        write_workflow(project.path(), "unknown_source", "docs")?;
+        assert_eq!(fixture.tick(issue("A-1", "docs")).await?, LEFT_FOR_LATER);
+
+        write_workflow(project.path(), "fake", "docs")?;
+        assert_eq!(fixture.tick(issue("A-1", "docs")).await?, ROUTED);
+
+        // Empty for a moment while it is being saved, then really empty.
+        std::fs::write(project.path().join("WORKFLOW.md"), "")?;
+        assert_eq!(fixture.tick(issue("A-2", "docs")).await?, LEFT_FOR_LATER);
+        assert_eq!(fixture.tick(issue("A-2", "docs")).await?, DEFAULT_PATH);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn issue_stays_with_the_workflow_that_took_it() -> anyhow::Result<()> {
+        if !crate::test_helpers::db_tests_enabled().await {
+            return Ok(());
+        }
+        let project = tempfile::tempdir()?;
+        let fixture = Fixture::new(project.path(), "github").await?;
+        let github_issue = |number: &str| IncomingIssue {
+            source: "github".to_string(),
+            repo: Some("owner/repo".to_string()),
+            ..issue(number, "docs")
+        };
+        let active = harness_workflow::runtime::WorkflowInstance::new(
+            harness_workflow::runtime::GITHUB_ISSUE_PR_DEFINITION_ID,
+            1,
+            "discovered",
+            harness_workflow::runtime::WorkflowSubject::new("issue", "issue:42"),
+        )
+        .with_id("live-intake-active-issue")
+        .with_server_data(serde_json::json!({
+            "project_id": project.path().canonicalize()?,
+            "repo": "owner/repo",
+            "issue_number": 42,
+        }));
+        fixture
+            .state
+            .core
+            .workflow_runtime_store
+            .as_ref()
+            .expect("test state has a runtime store")
+            .upsert_instance(&active)
+            .await?;
+
+        write_workflow(project.path(), "github", "docs")?;
+        assert_eq!(fixture.tick(github_issue("42")).await?, LEFT_FOR_LATER);
+        assert_eq!(fixture.tick(github_issue("43")).await?, ROUTED);
+
+        // The fake source returns 43 again although it was dispatched, as a
+        // poller does after a restart. No other path may take it.
+        write_workflow(project.path(), "github", "review")?;
+        assert_eq!(fixture.tick(github_issue("43")).await?, (false, true));
+        Ok(())
     }
 }
