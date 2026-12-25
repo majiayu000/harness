@@ -584,6 +584,8 @@ mod continuation_tests;
 #[cfg(test)]
 mod declarative_cancel_tests;
 #[cfg(test)]
+mod declarative_live_edit_tests;
+#[cfg(test)]
 mod declarative_project_tests;
 #[cfg(test)]
 mod declarative_tests;

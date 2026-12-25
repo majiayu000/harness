@@ -6,9 +6,10 @@ use super::{
 use harness_core::config::isolation::IsolationTrustClass;
 use harness_workflow::runtime::{
     build_declarative_submission_decision, persisted_declarative_definition, DataProvenance,
-    DeclarativeWorkflowDefinition, ValidationContext, WorkflowCommandStatus, WorkflowInstance,
-    WorkflowRuntimeStore, WorkflowSubject, WorkflowSubmissionDecisionTransition,
-    WorkflowSubmissionPromptPayload, DECLARATIVE_SUBMISSION_DECISION,
+    DeclarativeDefinitionResolution, DeclarativeWorkflowDefinition, ValidationContext,
+    WorkflowCommandStatus, WorkflowInstance, WorkflowRuntimeStore, WorkflowSubject,
+    WorkflowSubmissionDecisionTransition, WorkflowSubmissionPromptPayload,
+    DECLARATIVE_SUBMISSION_DECISION,
 };
 use serde_json::json;
 use std::path::Path;
@@ -60,19 +61,20 @@ pub(crate) async fn record_declarative_submission(
     persist_new_submission(store, &ctx, &project_id, workflow_id, &definition).await
 }
 
+/// Resolve the definition a new submission runs under, from the project's
+/// WORKFLOW.md as it is on disk now.
+///
+/// An edited declaration becomes the current version here, so it applies to the
+/// next submission without a restart. Instances already created keep the version
+/// they are pinned to. A declaration that does not load, does not compile, or
+/// conflicts with another project is an error: the submission is rejected and
+/// the registry keeps what it had, rather than running new work on a definition
+/// that is no longer the one on disk.
 pub(crate) fn resolve_declarative_definition_for_project(
     registry: &harness_workflow::runtime::WorkflowDefinitionRegistry,
     project_root: &Path,
     definition_id: &str,
 ) -> anyhow::Result<Arc<DeclarativeWorkflowDefinition>> {
-    let registered = registry
-        .current_declarative_definition(definition_id)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "workflow definition '{}' is not a registered declarative definition",
-                definition_id
-            )
-        })?;
     let document = harness_core::config::workflow::load_workflow_document(project_root)?;
     let policy = document.config.definition.as_ref().ok_or_else(|| {
         anyhow::anyhow!(
@@ -93,16 +95,79 @@ pub(crate) fn resolve_declarative_definition_for_project(
         policy,
         &document.config.activities,
     )?;
-    if project_definition.definition_version() != registered.definition_version()
-        || project_definition.definition_hash() != registered.definition_hash()
-    {
-        anyhow::bail!(
-            "project '{}' workflow definition '{}' does not match the registered startup version",
-            project_root.display(),
-            definition_id
-        );
+    let current = registry.current_declarative_definition(definition_id);
+    if let Some(current) = &current {
+        if current.definition_hash() == project_definition.definition_hash() {
+            return Ok(Arc::clone(current));
+        }
     }
-    Ok(registered)
+    reject_conflicting_declarations(registry, project_root, &project_definition)?;
+    let adopted = registry.adopt_declarative_current(project_definition, project_root)?;
+    tracing::info!(
+        definition_id,
+        project = %project_root.display(),
+        previous_version = current.as_ref().map(|definition| definition.definition_version()),
+        version = adopted.definition_version(),
+        "workflow definition updated from WORKFLOW.md"
+    );
+    Ok(adopted)
+}
+
+/// Definition ids are shared by all projects, and startup refuses two projects
+/// that declare one id differently. Apply the same rule to an edit, against the
+/// other projects' files as they are now, so a running server never accepts a
+/// declaration it could not start with.
+fn reject_conflicting_declarations(
+    registry: &harness_workflow::runtime::WorkflowDefinitionRegistry,
+    project_root: &Path,
+    definition: &DeclarativeWorkflowDefinition,
+) -> anyhow::Result<()> {
+    let definition_id = &definition.policy().id;
+    for other_root in registry.declaring_projects(definition_id) {
+        if other_root == project_root {
+            continue;
+        }
+        let other = match load_project_definition(&other_root) {
+            Ok(other) => other,
+            Err(error) => {
+                tracing::warn!(
+                    definition_id,
+                    project = %other_root.display(),
+                    "skipping project in workflow definition conflict check: {error}"
+                );
+                continue;
+            }
+        };
+        if other.is_some_and(|other| {
+            other.policy().id == *definition_id
+                && other.definition_hash() != definition.definition_hash()
+        }) {
+            anyhow::bail!(
+                "workflow '{}' has conflicting definitions in projects '{}' and '{}'; make both declarations match, or give them different ids",
+                definition_id,
+                project_root.display(),
+                other_root.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn load_project_definition(
+    project_root: &Path,
+) -> anyhow::Result<Option<DeclarativeWorkflowDefinition>> {
+    let document = harness_core::config::workflow::load_workflow_document(project_root)?;
+    document
+        .config
+        .definition
+        .as_ref()
+        .map(|policy| {
+            harness_workflow::runtime::build_declarative_definition(
+                policy,
+                &document.config.activities,
+            )
+        })
+        .transpose()
 }
 
 pub(crate) fn declarative_workflow_id(
@@ -298,16 +363,18 @@ async fn existing_submission(
     instance: WorkflowInstance,
     definition: &DeclarativeWorkflowDefinition,
 ) -> anyhow::Result<WorkflowSubmissionRuntimeRecord> {
+    // The declaration may have changed since this instance was created. A
+    // repeated submission still returns it, as long as its own pin resolves.
     if instance.definition_id != definition.policy().id
-        || instance.definition_version != definition.definition_version()
-        || instance
-            .data
-            .get("definition_hash")
-            .and_then(serde_json::Value::as_str)
-            != Some(definition.definition_hash())
+        || !matches!(
+            store
+                .definition_registry()
+                .resolve_declarative_definition(&instance),
+            DeclarativeDefinitionResolution::Resolved(_)
+        )
     {
         anyhow::bail!(
-            "existing declarative workflow submission '{}' does not match the current pinned definition",
+            "existing declarative workflow submission '{}' does not match a registered pinned definition",
             instance.id
         );
     }

@@ -129,34 +129,122 @@ fn declarative_submission_instance_persists_runtime_retry_policy() -> anyhow::Re
     Ok(())
 }
 
+fn current_hash(registry: &WorkflowDefinitionRegistry) -> String {
+    registry
+        .current_declarative_definition(PROJECT_DEFINITION_ID)
+        .expect("project definition should be current")
+        .definition_hash()
+        .to_string()
+}
+
 #[test]
-fn project_definition_resolution_requires_matching_effective_workflow() -> anyhow::Result<()> {
-    let registry = project_registry();
-
-    let valid = tempfile::tempdir()?;
-    write_workflow(valid.path(), "")?;
-    let resolved =
-        resolve_declarative_definition_for_project(&registry, valid.path(), PROJECT_DEFINITION_ID)?;
-    assert_eq!(resolved.policy().id, PROJECT_DEFINITION_ID);
-
-    let missing = tempfile::tempdir()?;
-    let error = resolve_declarative_definition_for_project(
+fn edited_declaration_becomes_current_for_the_next_submission() -> anyhow::Result<()> {
+    let registry = project_registry().into_shared();
+    let project = tempfile::tempdir()?;
+    write_workflow(project.path(), "")?;
+    let before = resolve_declarative_definition_for_project(
         &registry,
-        missing.path(),
+        project.path(),
         PROJECT_DEFINITION_ID,
-    )
-    .unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("does not declare workflow definition"));
+    )?;
 
-    let stale = tempfile::tempdir()?;
-    write_workflow(stale.path(), "      on_failure: failed")?;
+    write_workflow(project.path(), "      on_failure: failed")?;
+    let after = resolve_declarative_definition_for_project(
+        &registry,
+        project.path(),
+        PROJECT_DEFINITION_ID,
+    )?;
+
+    assert_ne!(before.definition_hash(), after.definition_hash());
+    assert_eq!(current_hash(&registry), after.definition_hash());
+    assert_eq!(
+        after.policy().states["working"].on_failure.as_deref(),
+        Some("failed")
+    );
+    assert!(registry
+        .declarative_definition(PROJECT_DEFINITION_ID, before.definition_version())
+        .is_some());
+    Ok(())
+}
+
+#[test]
+fn declaration_added_after_startup_is_registered_on_first_submission() -> anyhow::Result<()> {
+    let registry = WorkflowDefinitionRegistry::with_builtins().into_shared();
+    let project = tempfile::tempdir()?;
+    write_workflow(project.path(), "")?;
+
+    let resolved = resolve_declarative_definition_for_project(
+        &registry,
+        project.path(),
+        PROJECT_DEFINITION_ID,
+    )?;
+
+    assert_eq!(current_hash(&registry), resolved.definition_hash());
+    Ok(())
+}
+
+#[test]
+fn invalid_declaration_is_rejected_and_leaves_the_registry_unchanged() -> anyhow::Result<()> {
+    let registry = project_registry().into_shared();
+    let before = current_hash(&registry);
+    let project = tempfile::tempdir()?;
+    let reject = |expected: &str| {
+        let error = resolve_declarative_definition_for_project(
+            &registry,
+            project.path(),
+            PROJECT_DEFINITION_ID,
+        )
+        .expect_err("an invalid declaration must be rejected")
+        .to_string();
+        assert!(error.contains(expected), "unexpected error: {error}");
+        assert_eq!(current_hash(&registry), before);
+    };
+
+    reject("does not declare workflow definition");
+    write_workflow(project.path(), "      on_failure: nowhere")?;
+    reject("nowhere");
+    std::fs::write(
+        project.path().join("WORKFLOW.md"),
+        "---\ndefinition: [\n---\n",
+    )?;
+    reject("failed to parse workflow front matter");
+
+    write_workflow(project.path(), "      on_failure: failed")?;
+    let fixed = resolve_declarative_definition_for_project(
+        &registry,
+        project.path(),
+        PROJECT_DEFINITION_ID,
+    )?;
+    assert_eq!(current_hash(&registry), fixed.definition_hash());
+    Ok(())
+}
+
+#[test]
+fn edit_that_conflicts_with_another_project_is_rejected() -> anyhow::Result<()> {
+    let first = tempfile::tempdir()?;
+    let second = tempfile::tempdir()?;
+    write_workflow(first.path(), "")?;
+    write_workflow(second.path(), "")?;
+    let mut registry = project_registry();
+    registry.record_declaring_project(PROJECT_DEFINITION_ID, first.path());
+    registry.record_declaring_project(PROJECT_DEFINITION_ID, second.path());
+    let before = current_hash(&registry);
+
+    write_workflow(first.path(), "      on_failure: failed")?;
     let error =
-        resolve_declarative_definition_for_project(&registry, stale.path(), PROJECT_DEFINITION_ID)
-            .unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("does not match the registered startup version"));
+        resolve_declarative_definition_for_project(&registry, first.path(), PROJECT_DEFINITION_ID)
+            .expect_err("startup would refuse these two declarations");
+    assert!(error.to_string().contains("conflicting definitions"));
+    assert_eq!(current_hash(&registry), before);
+
+    write_workflow(second.path(), "      on_failure: failed")?;
+    for project in [&first, &second] {
+        resolve_declarative_definition_for_project(
+            &registry,
+            project.path(),
+            PROJECT_DEFINITION_ID,
+        )?;
+    }
+    assert_ne!(current_hash(&registry), before);
     Ok(())
 }

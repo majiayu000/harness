@@ -145,3 +145,93 @@ fn builtins_resolve_without_requiring_declarative_pin_markers() {
         DeclarativeDefinitionResolution::Resolved(_)
     ));
 }
+
+fn edited_definition() -> DeclarativeWorkflowDefinition {
+    let mut policy = definition().policy().clone();
+    policy
+        .states
+        .get_mut("running")
+        .expect("fixture declares running")
+        .on_failure = Some("blocked".to_string());
+    build_declarative_definition(
+        &policy,
+        &BTreeMap::from([("run".to_string(), WorkflowActivityPolicy::default())]),
+    )
+    .expect("edited fixture should compile")
+}
+
+#[test]
+fn adopting_an_edit_on_a_frozen_registry_keeps_pinned_instances_resolvable() {
+    let original = definition();
+    let edited = edited_definition();
+    let mut registry = WorkflowDefinitionRegistry::new_for_tests();
+    registry
+        .register_declarative_current(original.clone())
+        .expect("fixture should register");
+    let registry = registry.into_shared();
+    let pinned = instance(&original)
+        .with_server_data(json!({ "definition_hash": original.definition_hash() }));
+
+    registry
+        .adopt_declarative_current(edited.clone(), Path::new("/project"))
+        .expect("a frozen registry should adopt an edited declaration");
+
+    assert_eq!(
+        registry
+            .current_declarative_definition("pin_test")
+            .expect("edited definition should be current")
+            .definition_hash(),
+        edited.definition_hash()
+    );
+    assert!(matches!(
+        registry.resolve_declarative_definition(&pinned),
+        DeclarativeDefinitionResolution::Resolved(resolved)
+            if resolved.definition_hash() == original.definition_hash()
+    ));
+    assert_eq!(registry.known_definition_ids(), vec!["pin_test"]);
+    assert_eq!(
+        registry.declaring_projects("pin_test"),
+        vec![PathBuf::from("/project")]
+    );
+
+    // Reverting the file goes back to the version already known.
+    registry
+        .adopt_declarative_current(original.clone(), Path::new("/project"))
+        .expect("a reverted declaration should become current again");
+    assert_eq!(
+        registry
+            .current_declarative_definition("pin_test")
+            .expect("reverted definition should be current")
+            .definition_hash(),
+        original.definition_hash()
+    );
+}
+
+#[test]
+fn concurrent_adoptions_of_one_edit_register_it_once() {
+    let mut registry = WorkflowDefinitionRegistry::new_for_tests();
+    registry
+        .register_declarative_current(definition())
+        .expect("fixture should register");
+    let registry = registry.into_shared();
+    let edited = edited_definition();
+
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                registry
+                    .adopt_declarative_current(edited.clone(), Path::new("/project"))
+                    .expect("the same edit should be adoptable from every submission");
+            });
+        }
+    });
+
+    assert_eq!(registry.known_definition_ids(), vec!["pin_test"]);
+    assert_eq!(
+        registry
+            .current_declarative_definition("pin_test")
+            .expect("edited definition should be current")
+            .definition_hash(),
+        edited.definition_hash()
+    );
+}

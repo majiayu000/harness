@@ -45,7 +45,7 @@ impl WorkflowDefinitionRegistry {
         let mut staged = self.clone();
         for definition in definitions {
             staged.ensure_mutable(&definition.id)?;
-            if !staged.definitions.contains_key(&definition.id) {
+            if staged.definition(&definition.id).is_none() {
                 anyhow::bail!(
                     "built-in workflow definition '{}' is not registered; cannot apply the completion-evidence policy",
                     definition.id
@@ -62,6 +62,7 @@ impl WorkflowDefinitionRegistry {
             };
             Self::validate_registered_definition(&definition)?;
             staged
+                .state_mut()
                 .definitions
                 .insert(definition.id.clone(), std::sync::Arc::new(definition));
         }
@@ -222,7 +223,7 @@ mod tests {
         let definitions = builtin_registered_definitions();
         let preserved_id = definitions[0].id.clone();
         let missing_id = definitions[1].id.clone();
-        registry.definitions.remove(&missing_id);
+        registry.state_mut().definitions.remove(&missing_id);
         let before = registry
             .definition(&preserved_id)
             .expect("first built-in remains registered");

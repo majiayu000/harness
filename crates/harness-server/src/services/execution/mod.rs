@@ -685,7 +685,7 @@ pub(crate) fn workflow_runtime_loops_enabled(
 ) -> Result<bool, EnqueueTaskError> {
     let workflow_config = harness_core::config::workflow::load_workflow_config(project_root)
         .map_err(|error| {
-            EnqueueTaskError::Internal(format!(
+            EnqueueTaskError::BadRequest(format!(
                 "failed to load workflow runtime config at {}: {error}",
                 project_root.display()
             ))

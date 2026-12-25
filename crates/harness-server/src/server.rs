@@ -144,8 +144,15 @@ impl HarnessServer {
             );
         }
         registry.apply_builtin_evidence_enforcement(enforced)?;
-        registry
-            .register_declarative_current_batch(self.load_declarative_workflow_definitions()?)?;
+        let declared = self.load_declarative_workflow_definitions()?;
+        registry.register_declarative_current_batch(
+            declared.iter().map(|declared| declared.definition.clone()),
+        )?;
+        for declared in &declared {
+            for project_root in &declared.project_roots {
+                registry.record_declaring_project(&declared.definition.policy().id, project_root);
+            }
+        }
         Ok(registry)
     }
 
@@ -155,7 +162,7 @@ impl HarnessServer {
 
     fn load_declarative_workflow_definitions(
         &self,
-    ) -> anyhow::Result<Vec<harness_workflow::runtime::DeclarativeWorkflowDefinition>> {
+    ) -> anyhow::Result<Vec<DeclaredWorkflowDefinition>> {
         let mut project_roots = BTreeSet::new();
         project_roots.insert(project_root_identity(&self.config.server.project_root));
         for project in self
@@ -166,7 +173,7 @@ impl HarnessServer {
             project_roots.insert(project_root_identity(&project.root));
         }
 
-        let mut definitions = Vec::new();
+        let mut definitions: Vec<DeclaredWorkflowDefinition> = Vec::new();
         for project_root in project_roots {
             let document = load_workflow_document(&project_root).map_err(|error| {
                 anyhow::anyhow!(
@@ -188,19 +195,22 @@ impl HarnessServer {
                     project_root.display()
                 )
             })?;
-            if let Some(existing) = definitions.iter().find(
-                |existing: &&harness_workflow::runtime::DeclarativeWorkflowDefinition| {
-                    existing.policy().id == definition.policy().id
-                },
-            ) {
-                if existing.definition_hash() != definition.definition_hash() {
+            if let Some(existing) = definitions
+                .iter_mut()
+                .find(|existing| existing.definition.policy().id == definition.policy().id)
+            {
+                if existing.definition.definition_hash() != definition.definition_hash() {
                     anyhow::bail!(
                         "workflow '{}' has conflicting definitions across projects",
                         definition.policy().id
                     );
                 }
+                existing.project_roots.push(project_root);
             } else {
-                definitions.push(definition);
+                definitions.push(DeclaredWorkflowDefinition {
+                    definition,
+                    project_roots: vec![project_root],
+                });
             }
         }
         Ok(definitions)
@@ -258,6 +268,13 @@ impl HarnessServer {
         }
         Ok(crate::intake::binding::IntakeBindingRegistry::from_bindings(bindings))
     }
+}
+
+/// A compiled definition and the startup projects that declare it.
+#[derive(Debug)]
+struct DeclaredWorkflowDefinition {
+    definition: harness_workflow::runtime::DeclarativeWorkflowDefinition,
+    project_roots: Vec<PathBuf>,
 }
 
 fn project_root_identity(root: &Path) -> PathBuf {
@@ -322,10 +339,9 @@ Review documentation.
 
         let definitions = server.load_declarative_workflow_definitions()?;
         assert_eq!(definitions.len(), 1);
-        assert_eq!(definitions[0].policy().id, "startup_docs_review");
+        assert_eq!(definitions[0].definition.policy().id, "startup_docs_review");
 
-        let mut registry = harness_workflow::runtime::WorkflowDefinitionRegistry::new();
-        registry.register_declarative_current_batch(definitions)?;
+        let mut registry = server.configure_workflow_definition_registry()?;
         registry.freeze();
         assert!(registry.is_frozen());
         Ok(())
@@ -361,8 +377,7 @@ Review documentation.
         }
         let definitions = server.load_declarative_workflow_definitions()?;
         assert_eq!(definitions.len(), 2);
-        let mut registry = harness_workflow::runtime::WorkflowDefinitionRegistry::new();
-        registry.register_declarative_current_batch(definitions)?;
+        let mut registry = server.configure_workflow_definition_registry()?;
         registry.freeze();
         for (name, id) in [
             ("rust", "repository_review"),
