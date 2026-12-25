@@ -346,12 +346,13 @@ changes there first.
 | You edit | Takes effect |
 |---|---|
 | Markdown body, activity `prompt` or `validation`, hooks | Next agent job, including later steps of running workflows |
-| `definition`, `agent_contract` | Next submission; running workflows keep the steps they started with |
+| `definition`, or an activity that has an `agent_contract` | Next submission; running workflows keep the steps they started with |
 | `definition.intake` (which labels start this workflow) | Next poll of the issue source |
 | `storage.schema_namespace` | After a server restart |
 
 No restart is needed for the first three. If the file is invalid, new
-submissions are rejected with the reason until you fix it. See
+submissions are rejected with the reason, and matching issues wait, until you
+fix it. See
 [the full reference](docs/workflow-declarative-definitions.md).
 
 ### Harness, Symphony, and Sortie
