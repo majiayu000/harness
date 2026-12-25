@@ -110,9 +110,9 @@ same violation rejects the submission instead:
 
 No restart is needed. Each submission that names a `definition_id` reads the
 project's `WORKFLOW.md` (with the central base and any `workflow.file`) from
-the project directory on the server. If the `definition` block, or an
-`agent_contract` it uses, changed, the new version is registered and that
-submission is the first to use it. A definition that was not there at startup
+the project directory on the server. If the `definition` block changed, or an
+activity it uses that has an `agent_contract`, the new version is registered
+and that submission is the first to use it. A definition that was not there at startup
 is registered the same way.
 
 - **Running workflows keep their steps.** Each instance pins the definition
@@ -128,8 +128,9 @@ is registered the same way.
 - **One id means one definition.** An edit is rejected while another project
   declares the same `definition.id` with different content, as it is at
   startup. Edit both files, or let both projects select one `workflow.file`.
-- **Activity prompts and validation commands are not pinned.** Every job reads
-  them from the current file, including later steps of a running workflow.
+- **Other activity prompts and validation commands are not pinned.** Every job
+  reads them from the current file, including later steps of a running workflow.
+  The prompt of an activity with an `agent_contract` is pinned.
   Before you rename or remove an activity, keep its old `activities` entry
   until the workflows that use it have finished; otherwise their next job fails
   with `missing from WORKFLOW.md at dispatch`.

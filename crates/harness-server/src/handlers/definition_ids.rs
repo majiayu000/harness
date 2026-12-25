@@ -3,12 +3,12 @@
 //! Operator monitor, dashboard active counts, and overview previously hardcoded
 //! the built-in definition ids in static lists, which hid declarative workflow
 //! definitions (GH-1609) from every operator surface. These helpers read the
-//! frozen definition registry instead, so declarative definitions appear
+//! definition registry instead, so declarative definitions appear
 //! automatically once registered (GH-1652).
 //!
-//! The registry is seeded with built-ins and frozen after startup registration
-//! (`server.rs`), so request-time reads are stable snapshots; no caching is
-//! needed. The sort/validate/filter logic lives in pure helpers so it can be
+//! The registry is filled at startup (`server.rs`), and a submission can add or
+//! update a declarative definition later. Ids are read per request; do not
+//! cache them. The sort/validate/filter logic lives in pure helpers so it can be
 //! unit-tested with arbitrary id sets (including the empty registry) without
 //! mutating the process-global registry.
 
@@ -16,7 +16,7 @@ use harness_workflow::runtime::{
     WorkflowDefinitionRegistry, PR_FEEDBACK_DEFINITION_ID, QUALITY_GATE_DEFINITION_ID,
 };
 
-/// All definition ids for operator enumeration, from the frozen registry, in
+/// All definition ids for operator enumeration, from the registry, in
 /// sorted order for deterministic payload output (B-001, B-004).
 ///
 /// Errors when the registry reports no definitions (B-006) — impossible after a

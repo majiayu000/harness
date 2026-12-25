@@ -769,3 +769,18 @@ fn load_workflow_document_without_base_uses_repo_only() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn unclosed_front_matter_is_an_error_instead_of_prompt_text() -> anyhow::Result<()> {
+    let repo_dir = tempfile::tempdir()?;
+    let path = repo_dir.path().join("WORKFLOW.md");
+    std::fs::write(&path, "---\nruntime_worker:\n  enabled: false\n--\nBody\n")?;
+    let error = load_workflow_document_with_base(repo_dir.path(), None)
+        .expect_err("an unclosed front matter block must not be read as prompt text");
+    assert!(error.to_string().contains("is not closed"), "{error}");
+
+    std::fs::write(&path, "Body only, with a rule:\n---\nmore text\n")?;
+    let doc = load_workflow_document_with_base(repo_dir.path(), None)?;
+    assert!(doc.prompt_template.starts_with("Body only"));
+    Ok(())
+}

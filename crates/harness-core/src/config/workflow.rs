@@ -572,7 +572,8 @@ fn read_workflow_file(path: &Path) -> anyhow::Result<Option<LoadedWorkflowFile>>
     let content_sha256 = crate::stack::Sha256Digest::from_bytes(contents.as_bytes())
         .as_str()
         .to_owned();
-    let (front_matter, body) = split_front_matter_and_body(&contents);
+    let (front_matter, body) = split_front_matter_and_body(&contents)
+        .map_err(|e| anyhow::anyhow!("invalid workflow file {}: {e}", path.display()))?;
     let value = match front_matter {
         None => serde_yaml::Value::Null,
         Some(front_matter) if front_matter.trim().is_empty() => serde_yaml::Value::Null,
@@ -754,12 +755,12 @@ fn workflow_path_identity(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn split_front_matter_and_body(contents: &str) -> (Option<&str>, &str) {
+fn split_front_matter_and_body(contents: &str) -> anyhow::Result<(Option<&str>, &str)> {
     let rest = contents
         .strip_prefix("---\r\n")
         .or_else(|| contents.strip_prefix("---\n"));
     let Some(rest) = rest else {
-        return (None, contents);
+        return Ok((None, contents));
     };
 
     let mut search_start = 0;
@@ -779,11 +780,12 @@ fn split_front_matter_and_body(contents: &str) -> (Option<&str>, &str) {
                 .strip_prefix("\r\n")
                 .or_else(|| after.strip_prefix('\n'))
                 .unwrap_or(after);
-            return (Some(front_matter), body);
+            return Ok((Some(front_matter), body));
         }
         search_start = idx + 3;
     }
-    (None, contents)
+    // Reading the whole file as prompt text would silently drop its policy.
+    anyhow::bail!("front matter opened with `---` on the first line is not closed by a `---` line")
 }
 
 #[cfg(test)]

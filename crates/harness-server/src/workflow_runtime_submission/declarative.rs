@@ -97,19 +97,29 @@ pub(crate) fn resolve_declarative_definition_for_project(
     )?;
     let current = registry.current_declarative_definition(definition_id);
     if let Some(current) = &current {
-        if current.definition_hash() == project_definition.definition_hash() {
+        // A project not seen before goes through adoption even if nothing
+        // changed, so later edits elsewhere are checked against it.
+        if current.definition_hash() == project_definition.definition_hash()
+            && registry
+                .declaring_projects(definition_id)
+                .iter()
+                .any(|root| root == project_root)
+        {
             return Ok(Arc::clone(current));
         }
     }
     reject_conflicting_declarations(registry, project_root, &project_definition)?;
     let adopted = registry.adopt_declarative_current(project_definition, project_root)?;
-    tracing::info!(
-        definition_id,
-        project = %project_root.display(),
-        previous_version = current.as_ref().map(|definition| definition.definition_version()),
-        version = adopted.definition_version(),
-        "workflow definition updated from WORKFLOW.md"
-    );
+    let previous_version = current.map(|definition| definition.definition_version());
+    if previous_version != Some(adopted.definition_version()) {
+        tracing::info!(
+            definition_id,
+            project = %project_root.display(),
+            previous_version,
+            version = adopted.definition_version(),
+            "workflow definition updated from WORKFLOW.md"
+        );
+    }
     Ok(adopted)
 }
 

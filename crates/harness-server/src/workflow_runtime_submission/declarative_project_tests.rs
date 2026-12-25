@@ -225,9 +225,15 @@ fn edit_that_conflicts_with_another_project_is_rejected() -> anyhow::Result<()> 
     let second = tempfile::tempdir()?;
     write_workflow(first.path(), "")?;
     write_workflow(second.path(), "")?;
-    let mut registry = project_registry();
-    registry.record_declaring_project(PROJECT_DEFINITION_ID, first.path());
-    registry.record_declaring_project(PROJECT_DEFINITION_ID, second.path());
+    let registry = project_registry().into_shared();
+    // An unchanged declaration is remembered too, not only an edited one.
+    for project in [&first, &second] {
+        resolve_declarative_definition_for_project(
+            &registry,
+            project.path(),
+            PROJECT_DEFINITION_ID,
+        )?;
+    }
     let before = current_hash(&registry);
 
     write_workflow(first.path(), "      on_failure: failed")?;
