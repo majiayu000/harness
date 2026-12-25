@@ -426,7 +426,7 @@ impl WorkflowRuntimeStore {
         let Some((command_status,)) = command_status else {
             anyhow::bail!("workflow command not found: {command_id}");
         };
-        let command_status = WorkflowCommandStatus::try_from(command_status.as_str())?;
+        let command_status = command_status.parse::<WorkflowCommandStatus>()?;
         if !matches!(
             command_status,
             WorkflowCommandStatus::Pending

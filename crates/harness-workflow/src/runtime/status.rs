@@ -63,10 +63,10 @@ impl PartialEq<&str> for WorkflowCommandStatus {
     }
 }
 
-impl TryFrom<&str> for WorkflowCommandStatus {
-    type Error = anyhow::Error;
+impl std::str::FromStr for WorkflowCommandStatus {
+    type Err = anyhow::Error;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "pending" => Ok(Self::Pending),
             "dispatching" => Ok(Self::Dispatching),
