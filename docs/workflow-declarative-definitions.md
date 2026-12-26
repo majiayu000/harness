@@ -219,12 +219,15 @@ definition:
   Otherwise startup fails with an actionable error.
 - **Edits apply on the next poll.** The binding is read from
   `WORKFLOW.md` on every poll tick, so changing labels or the cap needs
-  no restart. If the file is invalid at that moment, the project's new
-  issues are left for a later tick and the error is logged; they are
-  never sent to `github_issue_pr` instead. If the `intake` block is
-  removed, they go to the default path from the second poll that finds issues. The
-  `intake` block is part of the definition, so projects that share a
-  definition id must change it together.
+  no restart. A parse error, a flow that cannot compile, or conflicting
+  declarations of the same ID pause all new issues for that project,
+  including issues that do not match the edited labels. The server logs
+  the error and retries on a later poll. Projects sharing a definition
+  ID must change their `intake` blocks together.
+  If a previously configured binding disappears, the first poll with
+  issues waits in case a save is in progress. The next poll with issues
+  uses the default path if the binding is still absent. This protection
+  also applies to a binding present at startup.
 - **Exclusive routing.** A matched issue is routed to the declarative
   definition and never also dispatched to `github_issue_pr`. Unmatched
   issues are unaffected. An edited label does not move work: an issue

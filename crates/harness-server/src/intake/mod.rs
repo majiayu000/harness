@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use harness_core::config::isolation::IsolationTrustClass;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -102,9 +102,9 @@ impl IntakeSourceRegistration {
 pub struct IntakeOrchestrator {
     sources: Vec<IntakeSourceRegistration>,
     poll_interval: Duration,
-    /// Repos, with their project, whose last readable WORKFLOW.md declared an
-    /// intake binding.
-    bound_repos: Mutex<HashSet<(String, PathBuf)>>,
+    /// Last readable binding state. A missing key means no issues have been
+    /// polled for this repo yet, so the startup declaration still applies.
+    bound_repos: Mutex<HashMap<(String, PathBuf), bool>>,
 }
 
 impl IntakeOrchestrator {
@@ -127,17 +127,32 @@ impl IntakeOrchestrator {
     /// An editor or a git checkout can leave the file empty or absent for a
     /// moment, so the caller waits one tick before it treats the binding as
     /// removed.
-    fn binding_just_disappeared(&self, repo: &str, project_root: &Path, has_binding: bool) -> bool {
-        let key = (repo.to_string(), project_root.to_path_buf());
-        let mut bound = self
+    fn binding_just_disappeared(
+        &self,
+        repo: &str,
+        project_root: &Path,
+        has_binding: bool,
+        registry: Option<&harness_workflow::runtime::WorkflowDefinitionRegistry>,
+    ) -> bool {
+        let previous = self
             .bound_repos
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if has_binding {
-            bound.insert(key);
-            return false;
-        }
-        bound.remove(&key)
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((repo.to_string(), project_root.to_path_buf()), has_binding);
+        !has_binding
+            && previous.unwrap_or_else(|| {
+                registry.is_some_and(|registry| {
+                    registry.known_definition_ids().iter().any(|id| {
+                        registry
+                            .declaring_projects(id)
+                            .iter()
+                            .any(|root| root == project_root)
+                            && registry
+                                .current_declarative_definition(id)
+                                .is_some_and(|flow| flow.policy().intake.is_some())
+                    })
+                })
+            })
     }
 
     /// Spawn the poll loop as a background task. No-op if there are no sources.
@@ -248,7 +263,16 @@ impl IntakeOrchestrator {
             // applies from the next tick. If it cannot be read, leave the issues
             // for a later tick: dispatching them now could send one that belongs
             // to the declarative definition down the default path.
-            let binding = match binding::load_intake_binding(&project_root, &routed_sources) {
+            let registry = state
+                .core
+                .workflow_runtime_store
+                .as_deref()
+                .map(|store| store.definition_registry());
+            let binding = match binding::load_intake_binding(
+                &project_root,
+                &routed_sources,
+                registry,
+            ) {
                 Ok(binding) => binding,
                 Err(error) => {
                     tracing::error!(
@@ -261,7 +285,12 @@ impl IntakeOrchestrator {
                     continue;
                 }
             };
-            if self.binding_just_disappeared(&repo, &project_root, binding.is_some()) {
+            if self.binding_just_disappeared(
+                &repo,
+                Path::new(&project_id),
+                binding.is_some(),
+                registry,
+            ) {
                 tracing::warn!(
                     repo,
                     project = %project_root.display(),
@@ -817,6 +846,21 @@ Live intake fixture.
             })
         }
 
+        fn register(&self, root: &Path) -> anyhow::Result<()> {
+            let store = self
+                .state
+                .core
+                .workflow_runtime_store
+                .as_ref()
+                .expect("test store");
+            crate::workflow_runtime_submission::resolve_declarative_definition_for_project(
+                store.definition_registry(),
+                &root.canonicalize()?,
+                DEFINITION_ID,
+            )?;
+            Ok(())
+        }
+
         /// Run one poll tick that finds `issue`. Returns whether any path took it,
         /// and whether it runs under the declarative definition.
         async fn tick(&self, issue: IncomingIssue) -> anyhow::Result<(bool, bool)> {
@@ -847,6 +891,67 @@ Live intake fixture.
     const ROUTED: (bool, bool) = (true, true);
     const DEFAULT_PATH: (bool, bool) = (true, false);
     const LEFT_FOR_LATER: (bool, bool) = (false, false);
+
+    #[tokio::test]
+    async fn a_broken_flow_cannot_send_old_labels_down_the_default_path() -> anyhow::Result<()> {
+        if !crate::test_helpers::db_tests_enabled().await {
+            return Ok(());
+        }
+        let project = tempfile::tempdir()?;
+        let fixture = Fixture::new(project.path(), "fake").await?;
+        write_workflow(project.path(), "fake", "docs")?;
+        assert_eq!(fixture.tick(issue("A-1", "docs")).await?, ROUTED);
+
+        write_workflow(project.path(), "fake", "review")?;
+        let path = project.path().join("WORKFLOW.md");
+        let valid = std::fs::read_to_string(&path)?;
+        std::fs::write(
+            &path,
+            valid.replace("on_success: done", "on_success: missing"),
+        )?;
+        assert_eq!(fixture.tick(issue("A-2", "docs")).await?, LEFT_FOR_LATER);
+        std::fs::write(&path, valid)?;
+        assert_eq!(fixture.tick(issue("A-2", "docs")).await?, DEFAULT_PATH);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn conflicting_intake_edits_pause_even_unmatched_issues() -> anyhow::Result<()> {
+        if !crate::test_helpers::db_tests_enabled().await {
+            return Ok(());
+        }
+        let project = tempfile::tempdir()?;
+        let other = tempfile::tempdir()?;
+        let fixture = Fixture::new(project.path(), "fake").await?;
+        for root in [project.path(), other.path()] {
+            write_workflow(root, "fake", "docs")?;
+            fixture.register(root)?;
+        }
+        write_workflow(project.path(), "fake", "review")?;
+        assert_eq!(fixture.tick(issue("A-1", "docs")).await?, LEFT_FOR_LATER);
+        write_workflow(other.path(), "fake", "review")?;
+        assert_eq!(fixture.tick(issue("A-1", "docs")).await?, DEFAULT_PATH);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn first_issue_observes_the_startup_binding_during_a_save() -> anyhow::Result<()> {
+        if !crate::test_helpers::db_tests_enabled().await {
+            return Ok(());
+        }
+        let project = tempfile::tempdir()?;
+        let fixture = Fixture::new(project.path(), "fake").await?;
+        write_workflow(project.path(), "fake", "docs")?;
+        fixture.register(project.path())?;
+        std::fs::write(project.path().join("WORKFLOW.md"), "")?;
+        assert_eq!(fixture.tick(issue("A-1", "docs")).await?, LEFT_FOR_LATER);
+        assert_eq!(fixture.tick(issue("A-1", "docs")).await?, DEFAULT_PATH);
+
+        let unbound = tempfile::tempdir()?;
+        let fixture = Fixture::new(unbound.path(), "fake").await?;
+        assert_eq!(fixture.tick(issue("A-2", "docs")).await?, DEFAULT_PATH);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn edited_labels_apply_on_the_next_tick() -> anyhow::Result<()> {

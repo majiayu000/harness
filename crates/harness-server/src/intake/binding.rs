@@ -76,11 +76,25 @@ impl IntakeBinding {
 pub fn load_intake_binding(
     project_root: &Path,
     enabled_sources: &HashSet<String>,
+    registry: Option<&harness_workflow::runtime::WorkflowDefinitionRegistry>,
 ) -> anyhow::Result<Option<IntakeBinding>> {
     let document = harness_core::config::workflow::load_workflow_document(project_root)?;
     let Some(definition) = document.config.definition.as_ref() else {
         return Ok(None);
     };
+    // Startup already compiled all projects. A live edit must pass the same
+    // checks before even an unmatched issue can enter the default flow.
+    if let Some(registry) = registry {
+        let compiled = harness_workflow::runtime::build_declarative_definition(
+            definition,
+            &document.config.activities,
+        )?;
+        crate::workflow_runtime_submission::reject_conflicting_declarations(
+            &registry.workflow_project_roots(),
+            project_root,
+            &compiled,
+        )?;
+    }
     definition
         .intake
         .as_ref()

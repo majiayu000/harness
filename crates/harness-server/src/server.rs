@@ -239,14 +239,13 @@ impl HarnessServer {
         }
 
         for project_root in project_roots {
-            crate::intake::binding::load_intake_binding(&project_root, routed_sources).map_err(
-                |error| {
+            crate::intake::binding::load_intake_binding(&project_root, routed_sources, None)
+                .map_err(|error| {
                     anyhow::anyhow!(
                         "invalid intake binding for project '{}': {error}",
                         project_root.display()
                     )
-                },
-            )?;
+                })?;
         }
         Ok(())
     }

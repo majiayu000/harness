@@ -43,8 +43,8 @@ pub(crate) use cancel::{
 };
 use commit::{apply_decision, apply_prompt_decision, decision_validator_for_instance};
 pub(crate) use declarative::{
-    record_declarative_submission, resolve_declarative_definition_for_project,
-    DeclarativeSubmissionRuntimeContext,
+    record_declarative_submission, reject_conflicting_declarations,
+    resolve_declarative_definition_for_project, DeclarativeSubmissionRuntimeContext,
 };
 pub(crate) use dependencies::{
     release_ready_issue_dependencies, release_ready_prompt_dependencies,
