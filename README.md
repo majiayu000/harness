@@ -345,14 +345,16 @@ changes there first.
 
 | You edit | Takes effect |
 |---|---|
-| Markdown body, activity `prompt` or `validation`, hooks | Next agent job, including later steps of running workflows |
+| Markdown body, activity `prompt` or `validation`, hooks | Next ordinary agent job, including later steps of running workflows |
 | `definition`, or an activity that has an `agent_contract` | Next submission; running workflows keep the steps they started with |
 | `definition.intake` (which labels start this workflow) | Next poll of the issue source |
 | `storage.schema_namespace` | After a server restart |
 
-No restart is needed for the first three. If the file is invalid, new
-submissions are rejected with the reason, and matching issues wait, until you
-fix it. See
+No restart is needed for the first three. Invalid workflow definitions
+block new submissions and pause new issues for the project until you fix
+the file. If you remove an existing intake binding, the first poll with
+issues waits in case a save is in progress. The next poll with issues uses
+the default workflow if the binding is still absent. See
 [the full reference](docs/workflow-declarative-definitions.md).
 
 ### Harness, Symphony, and Sortie

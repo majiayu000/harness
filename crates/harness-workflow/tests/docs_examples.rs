@@ -64,7 +64,8 @@ fn declarative_definition_example_passes_structural_validation() {
 
 #[test]
 fn readme_workflow_example_passes_structural_validation() {
-    let file = doc_example(&read_relative("../../README.md"), "readme-workflow");
+    let file =
+        doc_example(&read_relative("../../README.md"), "readme-workflow").replace("\r\n", "\n");
     let front_matter = file
         .strip_prefix("---\n")
         .and_then(|rest| rest.split_once("\n---\n"))
