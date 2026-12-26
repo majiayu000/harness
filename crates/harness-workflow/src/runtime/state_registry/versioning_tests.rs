@@ -145,3 +145,158 @@ fn builtins_resolve_without_requiring_declarative_pin_markers() {
         DeclarativeDefinitionResolution::Resolved(_)
     ));
 }
+
+fn edited_definition() -> DeclarativeWorkflowDefinition {
+    let mut policy = definition().policy().clone();
+    policy
+        .states
+        .get_mut("running")
+        .expect("fixture declares running")
+        .on_failure = Some("blocked".to_string());
+    build_declarative_definition(
+        &policy,
+        &BTreeMap::from([("run".to_string(), WorkflowActivityPolicy::default())]),
+    )
+    .expect("edited fixture should compile")
+}
+
+#[test]
+fn adopting_an_edit_on_a_frozen_registry_keeps_pinned_instances_resolvable() {
+    let original = definition();
+    let edited = edited_definition();
+    let mut registry = WorkflowDefinitionRegistry::new_for_tests();
+    registry
+        .register_declarative_current(original.clone())
+        .expect("fixture should register");
+    let registry = registry.into_shared();
+    let pinned = instance(&original)
+        .with_server_data(json!({ "definition_hash": original.definition_hash() }));
+
+    registry
+        .adopt_declarative_current(edited.clone(), Path::new("/project"), &[])
+        .expect("a frozen registry should adopt an edited declaration");
+
+    assert_eq!(
+        registry
+            .current_declarative_definition("pin_test")
+            .expect("edited definition should be current")
+            .definition_hash(),
+        edited.definition_hash()
+    );
+    assert!(matches!(
+        registry.resolve_declarative_definition(&pinned),
+        DeclarativeDefinitionResolution::Resolved(resolved)
+            if resolved.definition_hash() == original.definition_hash()
+    ));
+    assert_eq!(registry.known_definition_ids(), vec!["pin_test"]);
+    assert_eq!(
+        registry.declaring_projects("pin_test"),
+        vec![PathBuf::from("/project")]
+    );
+
+    // Reverting the file goes back to the version already known.
+    registry
+        .adopt_declarative_current(
+            original.clone(),
+            Path::new("/project"),
+            &registry.declaring_projects("pin_test"),
+        )
+        .expect("a reverted declaration should become current again");
+    assert_eq!(
+        registry
+            .current_declarative_definition("pin_test")
+            .expect("reverted definition should be current")
+            .definition_hash(),
+        original.definition_hash()
+    );
+}
+
+#[test]
+fn concurrent_adoptions_of_one_edit_register_it_once() {
+    let mut registry = WorkflowDefinitionRegistry::new_for_tests();
+    registry
+        .register_declarative_current(definition())
+        .expect("fixture should register");
+    let registry = registry.into_shared();
+    let edited = edited_definition();
+
+    std::thread::scope(|scope| {
+        for root in ["/first", "/second"].into_iter().cycle().take(8) {
+            let registry = &registry;
+            let edited = &edited;
+            scope.spawn(move || {
+                registry
+                    .adopt_declarative_current(edited.clone(), Path::new(root), &[])
+                    .expect("the same edit should be adoptable from every submission");
+            });
+        }
+    });
+
+    assert_eq!(registry.known_definition_ids(), vec!["pin_test"]);
+    assert_eq!(
+        registry.declaring_projects("pin_test"),
+        [PathBuf::from("/first"), PathBuf::from("/second")]
+    );
+    assert_eq!(
+        registry
+            .current_declarative_definition("pin_test")
+            .expect("edited definition should be current")
+            .definition_hash(),
+        edited.definition_hash()
+    );
+}
+
+#[test]
+fn conflicting_first_adoptions_cannot_both_publish() {
+    let registry = WorkflowDefinitionRegistry::new_for_tests().into_shared();
+    let checked = std::sync::Barrier::new(2);
+    let submit = |root: &str, declaration: DeclarativeWorkflowDefinition| {
+        let projects = registry.declaring_projects("pin_test");
+        assert!(projects.is_empty());
+        // Both projects completed conflict checks before either acquired the write lock.
+        checked.wait();
+        registry.adopt_declarative_current(declaration, Path::new(root), &projects)
+    };
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| submit("/first", definition()));
+        let second = submit("/second", edited_definition());
+        (first.join().unwrap(), second)
+    });
+    let (winner, project, error) = match (first, second) {
+        (Ok(first), Err(error)) => (first, "/first", error),
+        (Err(error), Ok(second)) => (second, "/second", error),
+        (Ok(_), Ok(_)) => panic!("both projects registered conflicting definitions"),
+        (Err(first), Err(second)) => panic!("neither project registered: {first}, {second}"),
+    };
+    assert!(error.to_string().contains("conflicting definitions"));
+    assert_eq!(
+        registry.declaring_projects("pin_test"),
+        [PathBuf::from(project)]
+    );
+    assert_eq!(
+        registry.current_declarative_definition("pin_test").unwrap(),
+        winner
+    );
+}
+
+#[test]
+fn first_adoption_from_the_same_project_does_not_conflict_with_its_edit() {
+    let registry = WorkflowDefinitionRegistry::new_for_tests().into_shared();
+    let project = Path::new("/first");
+    // The edit finished its conflict check before the first request published.
+    let checked = registry.declaring_projects("pin_test");
+    registry
+        .adopt_declarative_current(definition(), project, &checked)
+        .unwrap();
+    let edited = edited_definition();
+    registry
+        .adopt_declarative_current(edited.clone(), project, &checked)
+        .unwrap();
+    assert_eq!(
+        registry
+            .current_declarative_definition("pin_test")
+            .unwrap()
+            .definition_hash(),
+        edited.definition_hash()
+    );
+}

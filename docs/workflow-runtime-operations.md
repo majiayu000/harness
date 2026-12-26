@@ -54,7 +54,9 @@ rejects undeclared or unreachable states, incomplete terminal mappings,
 driverless active states, unknown activities, invalid recovery targets, and
 definition-id collisions. Each instance is pinned to the declaration's SHA-256
 content hash; an instance whose pinned version is unavailable blocks with
-`definition_version_missing` instead of running under a changed shape.
+`definition_version_missing` instead of running under a changed shape. Editing
+the declaration does not need a restart; see
+[Editing WORKFLOW.md on a running server](workflow-declarative-definitions.md#editing-workflowmd-on-a-running-server).
 
 Submit the registered workflow through the runtime submission endpoint.
 Declarative v1 submissions do not support `depends_on`.

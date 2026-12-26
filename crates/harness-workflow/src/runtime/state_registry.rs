@@ -8,8 +8,9 @@ use super::{
     validator::{DecisionValidator, TransitionAllowlist},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, PoisonError, RwLock};
 
 mod builtins;
 mod evidence_policy;
@@ -134,24 +135,56 @@ impl RegisteredWorkflowDefinition {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct WorkflowDefinitionRegistry {
+/// One complete, internally consistent view of the registered definitions.
+#[derive(Debug, Clone, Default)]
+struct RegistryState {
     definitions: HashMap<String, Arc<RegisteredWorkflowDefinition>>,
     declarative_versions: HashMap<(String, u32), Arc<DeclarativeWorkflowDefinition>>,
     current_declarative_versions: HashMap<String, u32>,
     definition_ids: Vec<String>,
+    /// All managed roots, even those that had no declaration at startup.
+    workflow_project_roots: BTreeSet<PathBuf>,
+    /// Project roots known to declare each definition id. A changed
+    /// declaration is checked against them, so an edit cannot be accepted that
+    /// the next startup would reject as conflicting.
+    declaring_projects: HashMap<String, BTreeSet<PathBuf>>,
+}
+
+/// Workflow definitions known to one runtime.
+///
+/// Startup builds and freezes the registry. After that the only change is
+/// [`Self::adopt_declarative_current`], which publishes a whole new state:
+/// readers see the registry before or after an adoption, never in between, and
+/// a version that was registered once stays resolvable for instances pinned to
+/// it.
+#[derive(Debug, Default)]
+pub struct WorkflowDefinitionRegistry {
+    state: RwLock<Arc<RegistryState>>,
     frozen: bool,
+}
+
+impl Clone for WorkflowDefinitionRegistry {
+    fn clone(&self) -> Self {
+        Self {
+            state: RwLock::new(self.state()),
+            frozen: self.frozen,
+        }
+    }
 }
 
 impl WorkflowDefinitionRegistry {
     pub fn new() -> Self {
-        Self {
-            definitions: HashMap::new(),
-            declarative_versions: HashMap::new(),
-            current_declarative_versions: HashMap::new(),
-            definition_ids: Vec::new(),
-            frozen: false,
-        }
+        Self::default()
+    }
+
+    /// The current state. The lock is held only to copy the pointer. A
+    /// poisoned lock is still usable because writers replace the pointer whole.
+    fn state(&self) -> Arc<RegistryState> {
+        Arc::clone(&self.state.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn state_mut(&mut self) -> &mut RegistryState {
+        Arc::make_mut(self.state.get_mut().unwrap_or_else(PoisonError::into_inner))
     }
 
     pub fn with_builtins() -> Self {
@@ -169,13 +202,14 @@ impl WorkflowDefinitionRegistry {
 
     pub fn register(&mut self, definition: RegisteredWorkflowDefinition) -> anyhow::Result<()> {
         self.ensure_mutable(&definition.id)?;
-        if self.definitions.contains_key(&definition.id) {
+        let state = self.state_mut();
+        if state.definitions.contains_key(&definition.id) {
             anyhow::bail!(
                 "workflow definition '{}' is already registered",
                 definition.id
             );
         }
-        if self
+        if state
             .declarative_versions
             .keys()
             .any(|(definition_id, _)| definition_id == &definition.id)
@@ -186,8 +220,9 @@ impl WorkflowDefinitionRegistry {
             );
         }
         Self::validate_registered_definition(&definition)?;
-        self.definition_ids.push(definition.id.clone());
-        self.definitions
+        state.definition_ids.push(definition.id.clone());
+        state
+            .definitions
             .insert(definition.id.clone(), Arc::new(definition));
         Ok(())
     }
@@ -239,15 +274,15 @@ impl WorkflowDefinitionRegistry {
         self.frozen
     }
 
-    /// Freeze this registry and return the immutable handle shared by a
-    /// workflow runtime. Runtime lookups never acquire a blocking lock.
+    /// Freeze this registry and return the handle shared by a workflow
+    /// runtime. Runtime lookups hold a lock only while copying a pointer.
     pub fn into_shared(mut self) -> Arc<Self> {
         self.freeze();
         Arc::new(self)
     }
 
     pub fn definition(&self, definition_id: &str) -> Option<Arc<RegisteredWorkflowDefinition>> {
-        self.definitions.get(definition_id).cloned()
+        self.state().definitions.get(definition_id).cloned()
     }
 
     pub fn decision_validator_for_definition(
@@ -291,7 +326,7 @@ impl WorkflowDefinitionRegistry {
     }
 
     pub fn known_definition_ids(&self) -> Vec<String> {
-        self.definition_ids.clone()
+        self.state().definition_ids.clone()
     }
 
     pub fn declarative_definition_for_instance(
@@ -418,6 +453,7 @@ impl WorkflowDefinitionRegistry {
             }
         }
         let mut selectors = self
+            .state()
             .declarative_versions
             .iter()
             .filter(|((registered_id, _), _)| registered_id == definition_id)
@@ -472,6 +508,7 @@ impl WorkflowDefinitionRegistry {
             }
         }
         let mut selectors = self
+            .state()
             .declarative_versions
             .iter()
             .filter(|((registered_id, _), _)| registered_id == definition_id)
@@ -509,12 +546,6 @@ impl WorkflowDefinitionRegistry {
                 .then_with(|| left.state.cmp(&right.state))
         });
         selectors
-    }
-}
-
-impl Default for WorkflowDefinitionRegistry {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

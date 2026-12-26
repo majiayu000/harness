@@ -6,12 +6,13 @@ use super::{
 use harness_core::config::isolation::IsolationTrustClass;
 use harness_workflow::runtime::{
     build_declarative_submission_decision, persisted_declarative_definition, DataProvenance,
-    DeclarativeWorkflowDefinition, ValidationContext, WorkflowCommandStatus, WorkflowInstance,
-    WorkflowRuntimeStore, WorkflowSubject, WorkflowSubmissionDecisionTransition,
-    WorkflowSubmissionPromptPayload, DECLARATIVE_SUBMISSION_DECISION,
+    DeclarativeDefinitionResolution, DeclarativeWorkflowDefinition, ValidationContext,
+    WorkflowCommandStatus, WorkflowInstance, WorkflowRuntimeStore, WorkflowSubject,
+    WorkflowSubmissionDecisionTransition, WorkflowSubmissionPromptPayload,
+    DECLARATIVE_SUBMISSION_DECISION,
 };
 use serde_json::json;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub(crate) struct DeclarativeSubmissionRuntimeContext<'a> {
@@ -60,19 +61,20 @@ pub(crate) async fn record_declarative_submission(
     persist_new_submission(store, &ctx, &project_id, workflow_id, &definition).await
 }
 
+/// Resolve the definition a new submission runs under, from the project's
+/// WORKFLOW.md as it is on disk now.
+///
+/// An edited declaration becomes the current version here, so it applies to the
+/// next submission without a restart. Instances already created keep the version
+/// they are pinned to. A declaration that does not load, does not compile, or
+/// conflicts with another project is an error: the submission is rejected and
+/// the registry keeps what it had, rather than running new work on a definition
+/// that is no longer the one on disk.
 pub(crate) fn resolve_declarative_definition_for_project(
     registry: &harness_workflow::runtime::WorkflowDefinitionRegistry,
     project_root: &Path,
     definition_id: &str,
 ) -> anyhow::Result<Arc<DeclarativeWorkflowDefinition>> {
-    let registered = registry
-        .current_declarative_definition(definition_id)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "workflow definition '{}' is not a registered declarative definition",
-                definition_id
-            )
-        })?;
     let document = harness_core::config::workflow::load_workflow_document(project_root)?;
     let policy = document.config.definition.as_ref().ok_or_else(|| {
         anyhow::anyhow!(
@@ -93,16 +95,92 @@ pub(crate) fn resolve_declarative_definition_for_project(
         policy,
         &document.config.activities,
     )?;
-    if project_definition.definition_version() != registered.definition_version()
-        || project_definition.definition_hash() != registered.definition_hash()
-    {
-        anyhow::bail!(
-            "project '{}' workflow definition '{}' does not match the registered startup version",
-            project_root.display(),
-            definition_id
+    let projects = registry.declaring_projects(definition_id);
+    let current = registry.current_declarative_definition(definition_id);
+    if let Some(current) = &current {
+        // A project not seen before goes through adoption even if nothing
+        // changed, so later edits elsewhere are checked against it.
+        if current.definition_hash() == project_definition.definition_hash()
+            && projects.iter().any(|root| root == project_root)
+        {
+            return Ok(Arc::clone(current));
+        }
+    }
+    reject_conflicting_declarations(
+        &registry.workflow_project_roots(),
+        project_root,
+        &project_definition,
+    )?;
+    let adopted =
+        registry.adopt_declarative_current(project_definition, project_root, &projects)?;
+    let previous_version = current.map(|definition| definition.definition_version());
+    if previous_version != Some(adopted.definition_version()) {
+        tracing::info!(
+            definition_id,
+            project = %project_root.display(),
+            previous_version,
+            version = adopted.definition_version(),
+            "workflow definition updated from WORKFLOW.md"
         );
     }
-    Ok(registered)
+    Ok(adopted)
+}
+
+/// Definition ids are shared by all projects, and startup refuses two projects
+/// that declare one id differently. Apply the same rule to an edit, against the
+/// other projects' files as they are now, so a running server never accepts a
+/// declaration it could not start with.
+fn reject_conflicting_declarations(
+    projects: &[PathBuf],
+    project_root: &Path,
+    definition: &DeclarativeWorkflowDefinition,
+) -> anyhow::Result<()> {
+    let definition_id = &definition.policy().id;
+    for other_root in projects {
+        if other_root == project_root {
+            continue;
+        }
+        let other = match load_project_definition(other_root) {
+            Ok(other) => other,
+            Err(error) => {
+                tracing::warn!(
+                    definition_id,
+                    project = %other_root.display(),
+                    "skipping project in workflow definition conflict check: {error}"
+                );
+                continue;
+            }
+        };
+        if other.is_some_and(|other| {
+            other.policy().id == *definition_id
+                && other.definition_hash() != definition.definition_hash()
+        }) {
+            anyhow::bail!(
+                "workflow '{}' has conflicting definitions in projects '{}' and '{}'; make both declarations match, or give them different ids",
+                definition_id,
+                project_root.display(),
+                other_root.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn load_project_definition(
+    project_root: &Path,
+) -> anyhow::Result<Option<DeclarativeWorkflowDefinition>> {
+    let document = harness_core::config::workflow::load_workflow_document(project_root)?;
+    document
+        .config
+        .definition
+        .as_ref()
+        .map(|policy| {
+            harness_workflow::runtime::build_declarative_definition(
+                policy,
+                &document.config.activities,
+            )
+        })
+        .transpose()
 }
 
 pub(crate) fn declarative_workflow_id(
@@ -298,16 +376,18 @@ async fn existing_submission(
     instance: WorkflowInstance,
     definition: &DeclarativeWorkflowDefinition,
 ) -> anyhow::Result<WorkflowSubmissionRuntimeRecord> {
+    // The declaration may have changed since this instance was created. A
+    // repeated submission still returns it, as long as its own pin resolves.
     if instance.definition_id != definition.policy().id
-        || instance.definition_version != definition.definition_version()
-        || instance
-            .data
-            .get("definition_hash")
-            .and_then(serde_json::Value::as_str)
-            != Some(definition.definition_hash())
+        || !matches!(
+            store
+                .definition_registry()
+                .resolve_declarative_definition(&instance),
+            DeclarativeDefinitionResolution::Resolved(_)
+        )
     {
         anyhow::bail!(
-            "existing declarative workflow submission '{}' does not match the current pinned definition",
+            "existing declarative workflow submission '{}' does not match a registered pinned definition",
             instance.id
         );
     }
@@ -364,4 +444,202 @@ fn submission_event_payload(ctx: &DeclarativeSubmissionRuntimeContext<'_>) -> se
         "author_trust_class": ctx.author_trust_class,
         "execution_path": EXECUTION_PATH_WORKFLOW_RUNTIME,
     })
+}
+
+/// Submissions around a WORKFLOW.md edit on a running store: new work follows
+/// the edited steps, existing work keeps the steps it started with.
+#[cfg(test)]
+mod live_edit_tests {
+    use super::*;
+    use chrono::{Duration, Utc};
+    use harness_core::db::resolve_database_url;
+    use harness_workflow::runtime::{
+        store::RuntimeJobEnqueueOutcome, ActivityResult, DataProvenance, RuntimeKind,
+        WorkflowDefinitionRegistry,
+    };
+    use std::path::Path;
+
+    const DEFINITION_ID: &str = "live_edit_flow";
+
+    const ONE_STEP: &str = "  initial: drafting
+  states:
+    drafting: { activity: draft, on_success: done }
+    blocked: { progress: operator_gate }";
+    const TWO_STEPS: &str = "  initial: drafting
+  states:
+    drafting: { activity: draft, on_success: reviewing }
+    reviewing: { activity: review, on_success: done }
+    blocked: { progress: operator_gate }";
+
+    fn flow(states: &str) -> String {
+        format!(
+            "---
+definition:
+  id: {DEFINITION_ID}
+{states}
+  terminal: {{ done: succeeded, failed: failed, cancelled: cancelled }}
+activities:
+  draft: {{ prompt: Draft it. }}
+  review: {{ prompt: Review it. }}
+---
+Live edit fixture.
+"
+        )
+    }
+
+    async fn open_store(dir: &Path) -> anyhow::Result<WorkflowRuntimeStore> {
+        let database_url = resolve_database_url(None)?;
+        Ok(
+            WorkflowRuntimeStore::open_with_database_url(dir, Some(&database_url))
+                .await?
+                .with_definition_registry(
+                    WorkflowDefinitionRegistry::with_builtins().into_shared(),
+                ),
+        )
+    }
+
+    async fn submit(
+        store: &WorkflowRuntimeStore,
+        project_root: &Path,
+        external_id: &str,
+    ) -> anyhow::Result<WorkflowSubmissionRuntimeRecord> {
+        record_declarative_submission(
+            store,
+            DeclarativeSubmissionRuntimeContext {
+                project_root,
+                definition_id: DEFINITION_ID,
+                task_id: &TaskId::new(),
+                prompt: "do the work",
+                depends_on: &[],
+                serialization_depends_on: &[],
+                source: Some("test"),
+                external_id: Some(external_id),
+                subject_key: None,
+                repo: None,
+                author_trust_class: None,
+                classification_input_provenance: DataProvenance::Server,
+            },
+        )
+        .await
+    }
+
+    /// Complete the pending activity of `workflow_id` and return the next state.
+    async fn complete_pending_activity(
+        store: &WorkflowRuntimeStore,
+        workflow_id: &str,
+        activity: &str,
+    ) -> anyhow::Result<String> {
+        let commands = store.commands_for(workflow_id).await?;
+        let command = commands
+            .iter()
+            .find(|command| {
+                command.status == harness_workflow::runtime::WorkflowCommandStatus::Pending
+                    && command.command.activity_name() == Some(activity)
+            })
+            .ok_or_else(|| anyhow::anyhow!("no pending `{activity}` activity for {workflow_id}"))?;
+        let outcome = store
+            .enqueue_runtime_job_for_pending_command(
+                &command.id,
+                RuntimeKind::CodexJsonrpc,
+                "live-edit",
+                json!({ "activity": activity }),
+                None,
+            )
+            .await?;
+        anyhow::ensure!(
+            matches!(outcome, RuntimeJobEnqueueOutcome::Enqueued(_)),
+            "activity was not dispatchable: {outcome:?}"
+        );
+        let job = store
+            .claim_next_runtime_job("live-edit", Utc::now() + Duration::minutes(5))
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("no claimable job"))?;
+        let lease = job
+            .lease
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("claimed job has no lease"))?;
+        store
+            .commit_runtime_activity_completion_if_owned(
+                &job.id,
+                "live-edit",
+                lease.expires_at,
+                &ActivityResult::succeeded(activity, "finished"),
+            )
+            .await?
+            .and_then(|completion| completion.decision)
+            .map(|record| record.decision.next_state)
+            .ok_or_else(|| anyhow::anyhow!("completion produced no decision"))
+    }
+
+    #[tokio::test]
+    async fn edit_applies_to_new_submissions_and_not_to_running_ones() -> anyhow::Result<()> {
+        if !crate::test_helpers::db_tests_enabled().await {
+            return Ok(());
+        }
+        let dir = tempfile::tempdir()?;
+        let store = open_store(dir.path()).await?;
+        let project = tempfile::tempdir()?;
+        let workflow_md = project.path().join("WORKFLOW.md");
+
+        std::fs::write(&workflow_md, flow(ONE_STEP))?;
+        let before = submit(&store, project.path(), "before-edit").await?;
+        std::fs::write(&workflow_md, flow(TWO_STEPS))?;
+
+        // The same subject submitted again returns the workflow it already has.
+        let repeated = submit(&store, project.path(), "before-edit").await?;
+        assert_eq!(repeated.workflow_id, before.workflow_id);
+        assert_eq!(repeated.decision_id, before.decision_id);
+
+        // The running workflow finishes on the one step it started with.
+        assert_eq!(
+            complete_pending_activity(&store, &before.workflow_id, "draft").await?,
+            "done"
+        );
+
+        // A new submission goes through the added step, with no new store.
+        let after = submit(&store, project.path(), "after-edit").await?;
+        assert_eq!(
+            complete_pending_activity(&store, &after.workflow_id, "draft").await?,
+            "reviewing"
+        );
+        assert_eq!(
+            complete_pending_activity(&store, &after.workflow_id, "review").await?,
+            "done"
+        );
+
+        // Both versions are stored, so a restart can resolve either.
+        let stored = store.list_persisted_declarative_definitions().await?;
+        assert_eq!(stored.len(), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn projects_sharing_one_workflow_file_both_follow_an_edit() -> anyhow::Result<()> {
+        if !crate::test_helpers::db_tests_enabled().await {
+            return Ok(());
+        }
+        let dir = tempfile::tempdir()?;
+        let store = open_store(dir.path()).await?;
+        let root = tempfile::tempdir()?;
+        for name in ["first", "second"] {
+            std::fs::create_dir(root.path().join(name))?;
+            std::fs::write(
+                root.path().join(name).join("WORKFLOW.md"),
+                "---\nworkflow: { file: ../flow.md }\n---\n",
+            )?;
+        }
+
+        for (states, next_state) in [(ONE_STEP, "done"), (TWO_STEPS, "reviewing")] {
+            std::fs::write(root.path().join("flow.md"), flow(states))?;
+            for name in ["first", "second"] {
+                let submitted = submit(&store, &root.path().join(name), next_state).await?;
+                assert_eq!(
+                    complete_pending_activity(&store, &submitted.workflow_id, "draft").await?,
+                    next_state,
+                    "project {name}"
+                );
+            }
+        }
+        Ok(())
+    }
 }

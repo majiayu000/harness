@@ -114,6 +114,12 @@ impl WorkflowRuntimeStore {
                 definition.definition_hash
             );
         }
+        // `source_path` only records which project stored the version first.
+        // Projects that select one shared workflow file store the same version.
+        let existing = WorkflowDefinition {
+            source_path: definition.source_path.clone(),
+            ..existing
+        };
         if existing != *definition {
             anyhow::bail!(
                 "workflow definition '{}@{}' immutable payload conflicts with the persisted declarative version",

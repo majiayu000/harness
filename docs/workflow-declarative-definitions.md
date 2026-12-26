@@ -26,9 +26,10 @@ drift from the implementation.
 ## Declarative workflow definitions
 
 Add a `definition` block to the YAML frontmatter of a managed repo's
-`WORKFLOW.md`. At server startup the declaration is structurally
-validated, compiled, and registered; instances then run on the existing
-durable runtime (leases, retries, circuit breaker, audit).
+`WORKFLOW.md`. The declaration is structurally validated, compiled, and
+registered at server startup, and again whenever a submission finds that it
+changed; instances then run on the existing durable runtime (leases, retries,
+circuit breaker, audit).
 
 <!-- doc-example:declarative-definition -->
 ```yaml
@@ -65,10 +66,11 @@ definition:
     - implementing
 ```
 
-### Schema rules (enforced at startup)
+### Schema rules
 
 Startup fails with an actionable error — never a partially registered
-definition — when a declaration violates any of these:
+definition — when a declaration violates any of these. On a running server the
+same violation rejects the submission instead:
 
 - `id` must not be empty and must not collide with a built-in definition
   (`github_issue_pr`, `prompt_task`, `quality_gate`, `pr_feedback`).
@@ -104,16 +106,38 @@ definition — when a declaration violates any of these:
   `succeeded` → `MarkDone`, `failed` → `MarkFailed`, `cancelled` →
   `MarkCancelled`.
 
-### Pinning: editing WORKFLOW.md while instances are in flight
+### Editing WORKFLOW.md on a running server
 
-Each instance pins the definition content at creation:
-`definition_version` (truncated content hash) plus the full hash in
-instance data. Editing the `definition` block affects only instances
-created after the next startup. An in-flight instance whose pinned
-version is no longer registered transitions to `blocked` with
-`definition_version_missing` — it is never silently reinterpreted under
-the new shape. Operators resolve by restoring the old declaration or
-cancelling the instance.
+No restart is needed. Each submission that names a `definition_id` reads the
+project's `WORKFLOW.md` (with the central base and any `workflow.file`) from
+the project directory on the server. If the `definition` block changed, or an
+activity it uses that has an `agent_contract`, the new version is registered
+and that submission is the first to use it. A definition that was not there at startup
+is registered the same way.
+
+- **Running workflows keep their steps.** Each instance pins the definition
+  content at creation: `definition_version` (truncated content hash) plus the
+  full hash in instance data. Every submitted version is stored in the
+  database and registered again at startup, so an instance created before an
+  edit finishes on the version it started with, across restarts too.
+  Submitting the same `external_id` again returns the existing instance.
+- **An invalid edit rejects new submissions.** The API answers `400` with the
+  reason and the registered definition stays as it was. New work does not fall
+  back to the previous version, because that is no longer what the file says.
+  The next submission after the file is fixed succeeds.
+- **One id means one definition.** An edit is rejected while another project
+  declares the same `definition.id` with different content, as it is at
+  startup. Edit both files, or let both projects select one `workflow.file`.
+- **Other activity prompts and validation commands are not pinned.** Every job
+  reads them from the current file, including later steps of a running workflow.
+  The prompt of an activity with an `agent_contract` is pinned.
+  Before you rename or remove an activity, keep its old `activities` entry
+  until the workflows that use it have finished; otherwise their next job fails
+  with `missing from WORKFLOW.md at dispatch`.
+
+An instance whose pinned version cannot be found, for example because its
+database row is missing, transitions to `blocked` with
+`definition_version_missing`. It is never reinterpreted under another shape.
 
 ### Merge semantics
 
@@ -149,9 +173,9 @@ replaces inherited activity policy; matching validation overrides still apply.
 Do not combine `workflow.file` with an inline `definition`, including one
 inherited from the central base. Missing or malformed files fail explicitly.
 
-Startup registers identical compiled definitions once. Different state
-machines or agent contracts with the same definition ID fail startup; use
-separate IDs for distinct flows. Ordinary activity prompts remain project-loaded
+Identical compiled definitions are registered once. Different state machines or
+agent contracts with the same definition ID fail startup, or reject the
+submission on a running server; use separate IDs for distinct flows. Ordinary activity prompts remain project-loaded
 at execution time, as with inline definitions, and are not included in the
 existing definition hash. Keep selected files unchanged during an active run
 when reproducibility matters.
@@ -159,9 +183,8 @@ when reproducibility matters.
 Submit through `POST /api/workflows/runtime/submissions` with the project's
 path, `definition_id` matching the selected definition, and a task `prompt`.
 Selecting a file alone does not redirect ordinary issue/PR/prompt submissions.
-Existing explicit intake bindings remain available. Definitions are registered
-at startup, so adding a selection requires restarting the target deployment
-under the operator's normal release procedure.
+Existing explicit intake bindings remain available. Adding or changing a
+selection applies to the project's next submission.
 
 This adds configuration reuse to the existing interpreter. It does not add
 new result storage, change built-in repair transitions, or automatically merge
