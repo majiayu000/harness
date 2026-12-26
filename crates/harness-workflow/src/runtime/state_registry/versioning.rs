@@ -6,6 +6,7 @@ use super::{
 };
 use crate::runtime::declarative_pinning::declarative_definition_identity;
 use crate::runtime::model::WorkflowInstance;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError};
 
@@ -118,7 +119,7 @@ impl WorkflowDefinitionRegistry {
                 .get(&id)
                 .into_iter()
                 .flatten()
-                .ne(checked_projects)
+                .any(|root| root != project_root && checked_projects.binary_search(root).is_err())
         {
             anyhow::bail!(
                 "workflow '{id}' has conflicting definitions across projects registered concurrently"
@@ -126,12 +127,28 @@ impl WorkflowDefinitionRegistry {
         }
         let mut next = RegistryState::clone(&current);
         let adopted = next.set_declarative_current(definition)?;
+        next.workflow_project_roots
+            .insert(project_root.to_path_buf());
         next.declaring_projects
             .entry(id)
             .or_default()
             .insert(project_root.to_path_buf());
         *current = Arc::new(next);
         Ok(adopted)
+    }
+
+    /// Include projects without a definition: any of them can add one while running.
+    pub fn set_startup_project_roots(&mut self, roots: BTreeSet<PathBuf>) {
+        self.state_mut().workflow_project_roots = roots;
+    }
+
+    /// Projects to inspect when a declaration is added or changed.
+    pub fn workflow_project_roots(&self) -> Vec<PathBuf> {
+        self.state()
+            .workflow_project_roots
+            .iter()
+            .cloned()
+            .collect()
     }
 
     /// Remember that `project_root` declares `definition_id`.

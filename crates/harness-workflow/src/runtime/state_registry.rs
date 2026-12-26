@@ -142,6 +142,8 @@ struct RegistryState {
     declarative_versions: HashMap<(String, u32), Arc<DeclarativeWorkflowDefinition>>,
     current_declarative_versions: HashMap<String, u32>,
     definition_ids: Vec<String>,
+    /// All managed roots, even those that had no declaration at startup.
+    workflow_project_roots: BTreeSet<PathBuf>,
     /// Project roots known to declare each definition id. A changed
     /// declaration is checked against them, so an edit cannot be accepted that
     /// the next startup would reject as conflicting.

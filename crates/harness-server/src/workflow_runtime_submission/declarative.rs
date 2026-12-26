@@ -106,7 +106,11 @@ pub(crate) fn resolve_declarative_definition_for_project(
             return Ok(Arc::clone(current));
         }
     }
-    reject_conflicting_declarations(&projects, project_root, &project_definition)?;
+    reject_conflicting_declarations(
+        &registry.workflow_project_roots(),
+        project_root,
+        &project_definition,
+    )?;
     let adopted =
         registry.adopt_declarative_current(project_definition, project_root, &projects)?;
     let previous_version = current.map(|definition| definition.definition_version());

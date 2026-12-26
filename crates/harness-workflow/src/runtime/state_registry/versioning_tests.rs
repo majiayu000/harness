@@ -278,3 +278,25 @@ fn conflicting_first_adoptions_cannot_both_publish() {
         winner
     );
 }
+
+#[test]
+fn first_adoption_from_the_same_project_does_not_conflict_with_its_edit() {
+    let registry = WorkflowDefinitionRegistry::new_for_tests().into_shared();
+    let project = Path::new("/first");
+    // The edit finished its conflict check before the first request published.
+    let checked = registry.declaring_projects("pin_test");
+    registry
+        .adopt_declarative_current(definition(), project, &checked)
+        .unwrap();
+    let edited = edited_definition();
+    registry
+        .adopt_declarative_current(edited.clone(), project, &checked)
+        .unwrap();
+    assert_eq!(
+        registry
+            .current_declarative_definition("pin_test")
+            .unwrap()
+            .definition_hash(),
+        edited.definition_hash()
+    );
+}
