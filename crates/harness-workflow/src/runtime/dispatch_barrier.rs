@@ -285,7 +285,7 @@ impl super::store::WorkflowRuntimeStore {
         else {
             anyhow::bail!("workflow command not found: {command_id}");
         };
-        let status = WorkflowCommandStatus::try_from(status.as_str())?;
+        let status = status.parse::<WorkflowCommandStatus>()?;
 
         if status == WorkflowCommandStatus::Deferred && current_generation == generation {
             let attempt = u64::try_from(attempt_count)

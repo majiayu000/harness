@@ -75,7 +75,7 @@ pub(super) fn from_row(
 ) -> anyhow::Result<WorkflowCommandRecord> {
     use anyhow::Context;
 
-    let status = WorkflowCommandStatus::try_from(status.as_str())?;
+    let status = status.parse::<WorkflowCommandStatus>()?;
     let attempt_generation = u32::try_from(attempt_generation)
         .context("workflow command attempt generation is negative")?;
     let dispatch_attempt_count = u64::try_from(dispatch_attempt_count)

@@ -18,10 +18,10 @@ impl DriverlessProgressProvenanceStatus {
     }
 }
 
-impl TryFrom<&str> for DriverlessProgressProvenanceStatus {
-    type Error = anyhow::Error;
+impl std::str::FromStr for DriverlessProgressProvenanceStatus {
+    type Err = anyhow::Error;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "established" => Ok(Self::Established),
             "missing_state_entry_provenance" => Ok(Self::MissingStateEntryProvenance),
@@ -200,7 +200,7 @@ impl WorkflowRuntimeStore {
                         age_secs: u64::try_from(age_secs).map_err(|_| {
                             anyhow::anyhow!("driverless progress age must be non-negative")
                         })?,
-                        provenance_status: provenance_status.as_str().try_into()?,
+                        provenance_status: provenance_status.parse()?,
                     })
                 },
             )

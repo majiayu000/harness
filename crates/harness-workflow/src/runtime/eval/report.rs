@@ -703,7 +703,7 @@ fn pass_to_k(pass_at_1: f64, k: u32) -> f64 {
 }
 
 fn average_u64(value: u64, count: u64) -> Option<f64> {
-    (count > 0).then(|| value as f64 / count as f64)
+    (count > 0).then_some(value as f64 / count as f64)
 }
 
 fn transition_kind(

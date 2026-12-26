@@ -276,7 +276,7 @@ pub(super) async fn enqueue_runtime_job_for_command(
     let Some((command_status, current_owner, current_generation)) = command_row else {
         anyhow::bail!("workflow command not found: {command_id}");
     };
-    let command_status = WorkflowCommandStatus::try_from(command_status.as_str())?;
+    let command_status = command_status.parse::<WorkflowCommandStatus>()?;
     let existing = runtime_job_for_command_tx(&mut tx, command_id).await?;
 
     if let Some(claim) = dispatch_claim {

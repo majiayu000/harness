@@ -474,7 +474,8 @@ impl WorkflowRuntimeStore {
         let cancellations = commands
             .iter()
             .filter(|(_, status, _)| {
-                WorkflowCommandStatus::try_from(status.as_str())
+                status
+                    .parse::<WorkflowCommandStatus>()
                     .is_ok_and(WorkflowCommandStatus::is_active)
             })
             .map(|(command_id, _, _)| RuntimeJobCancellation::new(command_id, activity, summary))
