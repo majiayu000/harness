@@ -145,6 +145,30 @@ impl WorkflowRuntimeStore {
         .await
     }
 
+    /// List nonterminal workflows, of any definition, for the given subjects.
+    pub async fn list_nonterminal_instances_by_subject_keys(
+        &self,
+        subject_type: &str,
+        subject_keys: &[String],
+    ) -> anyhow::Result<Vec<WorkflowInstance>> {
+        let rows: Vec<(String, DateTime<Utc>)> = sqlx::query_as(
+            "SELECT data::text, updated_at FROM workflow_instances
+             WHERE subject_type = $1 AND subject_key = ANY($2::text[])",
+        )
+        .bind(subject_type)
+        .bind(subject_keys)
+        .fetch_all(&self.pool)
+        .await?;
+        let instances = rows
+            .into_iter()
+            .map(|(data, updated_at)| workflow_instance_from_row(data, updated_at))
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Ok(instances
+            .into_iter()
+            .filter(|instance| !instance.is_terminal_with_registry(&self.definition_registry))
+            .collect())
+    }
+
     /// List nonterminal root workflows older than `updated_before`.
     ///
     /// Age and root-only filters run in SQL so operator diagnostics do not

@@ -6,40 +6,36 @@
 //! path (B-006). Every non-routed outcome (live-dedupe suppression, cap skip,
 //! failure) is audited — nothing is silently dropped (B-009).
 
-use super::{binding::binding_project_key, build_prompt_from_issue, IncomingIssue, IntakeSource};
+use super::{
+    binding::IntakeBinding, build_prompt_from_issue, github_direct_issue_number, IncomingIssue,
+    IntakeSource,
+};
 use crate::http::AppState;
 use harness_core::types::TaskId;
 use harness_core::types::{Decision, Event, SessionId};
-use harness_workflow::runtime::WorkflowRuntimeStore;
+use harness_workflow::runtime::{WorkflowRuntimeStore, GITHUB_ISSUE_PR_DEFINITION_ID};
 use serde_json::json;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
 const INTAKE_ROUTING_HOOK: &str = "intake_routing";
 
-/// Attempt to route an incoming issue to a declarative definition.
+/// Route an issue that matched `binding` to its declarative definition.
 ///
-/// Returns `true` if the issue was handled by the declarative path (routed,
-/// suppressed as a live duplicate, skipped at cap, or failed) and the caller
-/// MUST NOT dispatch it to the default github path. Returns `false` only when no
-/// binding matched, so the issue continues down the existing path unchanged.
+/// The issue is handled here whatever the outcome (routed, suppressed as a live
+/// duplicate, skipped at cap, or failed), so the caller MUST NOT dispatch it to
+/// the default github path.
 pub(super) async fn route_declarative_intake(
     state: &Arc<AppState>,
     project_root: &Path,
     source: &Arc<dyn IntakeSource>,
     issue: &IncomingIssue,
-) -> bool {
-    let project_key = binding_project_key(project_root);
-    let Some(matched) = state.intake.intake_bindings.resolve(&project_key, issue) else {
-        // Unmatched: the issue falls through to the default path (B-006). The
-        // default path has its own coverage-gate logging, so we do not emit a
-        // per-issue "unmatched" audit event here to avoid drowning it in noise.
-        return false;
-    };
-
-    let definition_id = matched.binding.definition_id.clone();
-    let cap = matched.binding.max_active_instances;
-    let tie = matched.tie_definition_ids.clone();
+    binding: &IntakeBinding,
+    already_live: bool,
+) {
+    let definition_id = binding.definition_id.clone();
+    let cap = binding.max_active_instances;
     let subject_key = match declarative_intake_subject_key(issue) {
         Ok(subject_key) => subject_key,
         Err(error) => {
@@ -49,11 +45,10 @@ pub(super) async fn route_declarative_intake(
                 source.name(),
                 &definition_id,
                 "failed",
-                &tie,
                 Some(&format!("invalid intake identity: {error}")),
             )
             .await;
-            return true;
+            return;
         }
     };
 
@@ -64,14 +59,28 @@ pub(super) async fn route_declarative_intake(
             source.name(),
             &definition_id,
             "failed",
-            &tie,
             Some("workflow runtime store unavailable"),
         )
         .await;
-        return true;
+        return;
     };
 
-    // One query serves both the dedupe check and the cap count (B-007, B-008).
+    // Dedupe (B-007): a live (nonterminal) instance keyed by the same external id
+    // suppresses. `mark_dispatched` is deliberately NOT called, so once that
+    // instance reaches a terminal state the issue becomes eligible again.
+    if already_live {
+        audit(
+            state,
+            issue,
+            source.name(),
+            &definition_id,
+            "suppressed_live",
+            None,
+        )
+        .await;
+        return;
+    }
+
     let nonterminal = match store
         .list_nonterminal_instances_by_definition(&definition_id, None, None)
         .await
@@ -84,35 +93,14 @@ pub(super) async fn route_declarative_intake(
                 source.name(),
                 &definition_id,
                 "failed",
-                &tie,
-                Some(&format!("dedupe/cap query failed: {error}")),
+                Some(&format!("cap query failed: {error}")),
             )
             .await;
             // Matched but could not verify: skip this tick without marking
             // dispatched, so the issue is retried next tick.
-            return true;
+            return;
         }
     };
-
-    // Dedupe (B-007): a live (nonterminal) instance keyed by the same external id
-    // suppresses. `mark_dispatched` is deliberately NOT called, so once that
-    // instance reaches a terminal state the issue becomes eligible again.
-    if nonterminal
-        .iter()
-        .any(|instance| instance.subject.subject_key == subject_key)
-    {
-        audit(
-            state,
-            issue,
-            source.name(),
-            &definition_id,
-            "suppressed_live",
-            &tie,
-            None,
-        )
-        .await;
-        return true;
-    }
 
     // Cap (B-008): at the per-binding ceiling, skip without marking dispatched so
     // the issue is naturally retried on a later tick once the count drains.
@@ -123,11 +111,10 @@ pub(super) async fn route_declarative_intake(
             source.name(),
             &definition_id,
             "skipped_at_cap",
-            &tie,
             Some(&format!("{} active >= cap {cap}", nonterminal.len())),
         )
         .await;
-        return true;
+        return;
     }
 
     // Dispatch (B-005, B-011): reuse the operator declarative submission path.
@@ -150,16 +137,7 @@ pub(super) async fn route_declarative_intake(
                     "intake: declarative instance created but mark_dispatched failed: {error}"
                 );
             }
-            audit(
-                state,
-                issue,
-                source.name(),
-                &definition_id,
-                "routed",
-                &tie,
-                None,
-            )
-            .await;
+            audit(state, issue, source.name(), &definition_id, "routed", None).await;
         }
         Err(error) => {
             source.unmark_dispatched(&issue.external_id).await;
@@ -169,13 +147,66 @@ pub(super) async fn route_declarative_intake(
                 source.name(),
                 &definition_id,
                 "failed",
-                &tie,
                 Some(&error.to_string()),
             )
             .await;
         }
     }
-    true
+}
+
+/// Subject keys of `issues` that a declarative workflow is still working on,
+/// with its definition id. An edited binding may no longer match such an issue.
+pub(super) async fn live_declarative_subjects(
+    state: &AppState,
+    issues: impl Iterator<Item = &IncomingIssue>,
+) -> anyhow::Result<HashMap<String, String>> {
+    let Some(store) = state.core.workflow_runtime_store.as_deref() else {
+        return Ok(HashMap::new());
+    };
+    let subject_keys: Vec<String> = issues
+        .filter_map(|issue| declarative_intake_subject_key(issue).ok())
+        .collect();
+    Ok(store
+        .list_nonterminal_instances_by_subject_keys("declarative", &subject_keys)
+        .await?
+        .into_iter()
+        .map(|instance| (instance.subject.subject_key, instance.definition_id))
+        .collect())
+}
+
+/// Whether `github_issue_pr` has taken this issue, in any state. Finished,
+/// failed and cancelled workflows count too, as in the default path's coverage
+/// gate: auto-recovery can resume one, and a cancel must stay a cancel.
+pub(super) async fn has_issue_workflow(
+    state: &AppState,
+    project_root: &Path,
+    project_id: &str,
+    issue: &IncomingIssue,
+) -> anyhow::Result<bool> {
+    let Some(store) = state.core.workflow_runtime_store.as_deref() else {
+        return Ok(false);
+    };
+    let Some(issue_number) = github_direct_issue_number(&issue.source, issue) else {
+        return Ok(false);
+    };
+    // Direct dispatch records the project root as configured, which may be a
+    // symlink to the canonical path.
+    let configured = project_root.to_string_lossy();
+    for project in [project_id, configured.as_ref()] {
+        if store
+            .get_instance_by_issue(
+                GITHUB_ISSUE_PR_DEFINITION_ID,
+                project,
+                issue.repo.as_deref(),
+                issue_number,
+            )
+            .await?
+            .is_some()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Create the declarative instance via the same submission function operators
@@ -218,7 +249,7 @@ async fn dispatch(
     Ok(task_id)
 }
 
-fn declarative_intake_subject_key(issue: &IncomingIssue) -> anyhow::Result<String> {
+pub(super) fn declarative_intake_subject_key(issue: &IncomingIssue) -> anyhow::Result<String> {
     let external_id = issue.external_id.trim();
     if external_id.is_empty() {
         anyhow::bail!("external_id is empty");
@@ -239,13 +270,12 @@ fn declarative_intake_subject_key(issue: &IncomingIssue) -> anyhow::Result<Strin
 /// matched-but-not-routed outcome is audited so operators can see diverted,
 /// suppressed, and capped issues.
 #[allow(clippy::too_many_arguments)]
-async fn audit(
+pub(super) async fn audit(
     state: &Arc<AppState>,
     issue: &IncomingIssue,
     source: &str,
     definition_id: &str,
     outcome: &str,
-    tie_definition_ids: &[String],
     detail: Option<&str>,
 ) {
     tracing::info!(
@@ -254,7 +284,6 @@ async fn audit(
         identifier = issue.identifier,
         definition_id,
         outcome,
-        tie = ?tie_definition_ids,
         "intake: declarative routing outcome"
     );
     let mut event = Event::new(
@@ -271,7 +300,6 @@ async fn audit(
             "source": source,
             "definition_id": definition_id,
             "outcome": outcome,
-            "tie_definition_ids": tie_definition_ids,
             "detail": detail,
         })
         .to_string(),

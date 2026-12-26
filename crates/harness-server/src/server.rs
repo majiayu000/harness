@@ -217,16 +217,17 @@ impl HarnessServer {
         Ok((project_roots, definitions))
     }
 
-    /// Build the project-scoped intake binding registry (GH-1656, T002).
+    /// Validate the intake binding of every startup project (GH-1656, T002).
     ///
     /// Enumerates the same startup projects as declarative definition
-    /// registration, extracts each definition's optional `intake` block, and
-    /// validates the source fail-closed against the deployment's enabled intake
-    /// sources. Invalid bindings abort startup with an actionable error.
-    pub fn build_intake_binding_registry(
+    /// registration and checks each definition's optional `intake` block,
+    /// including its source, fail-closed against the deployment's enabled intake
+    /// sources. Invalid bindings abort startup with an actionable error. Routing
+    /// reads the binding again on every poll tick, so nothing is kept here.
+    pub fn validate_intake_bindings(
         &self,
         routed_sources: &std::collections::HashSet<String>,
-    ) -> anyhow::Result<crate::intake::binding::IntakeBindingRegistry> {
+    ) -> anyhow::Result<()> {
         let mut project_roots = BTreeSet::new();
         project_roots.insert(project_root_identity(&self.config.server.project_root));
         for project in self
@@ -237,37 +238,16 @@ impl HarnessServer {
             project_roots.insert(project_root_identity(&project.root));
         }
 
-        let mut bindings = Vec::new();
         for project_root in project_roots {
-            let document = load_workflow_document(&project_root).map_err(|error| {
-                anyhow::anyhow!(
-                    "failed to load workflow definition for project '{}': {error}",
-                    project_root.display()
-                )
-            })?;
-            let Some(policy) = document.config.definition.as_ref() else {
-                continue;
-            };
-            let Some(intake) = policy.intake.as_ref() else {
-                continue;
-            };
-            let binding = crate::intake::binding::IntakeBinding::from_policy(
-                &policy.id,
-                intake,
-                routed_sources,
-            )
-            .map_err(|error| {
-                anyhow::anyhow!(
-                    "invalid intake binding for project '{}': {error}",
-                    project_root.display()
-                )
-            })?;
-            bindings.push((
-                crate::intake::binding::binding_project_key(&project_root),
-                binding,
-            ));
+            crate::intake::binding::load_intake_binding(&project_root, routed_sources, None)
+                .map_err(|error| {
+                    anyhow::anyhow!(
+                        "invalid intake binding for project '{}': {error}",
+                        project_root.display()
+                    )
+                })?;
         }
-        Ok(crate::intake::binding::IntakeBindingRegistry::from_bindings(bindings))
+        Ok(())
     }
 }
 

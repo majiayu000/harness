@@ -246,7 +246,6 @@ async fn make_read_only_route_test_state_with_project_root(
             github_poller_repos: vec![],
             completion_callback: None,
             token_dispatch_counters: IntakeServices::new_token_dispatch_counters(),
-            intake_bindings: crate::intake::binding::IntakeBindingRegistry::new(),
         },
         startup_statuses: vec![],
         degraded_subsystems: vec![],

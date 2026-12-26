@@ -130,7 +130,7 @@ pub(crate) fn resolve_declarative_definition_for_project(
 /// that declare one id differently. Apply the same rule to an edit, against the
 /// other projects' files as they are now, so a running server never accepts a
 /// declaration it could not start with.
-fn reject_conflicting_declarations(
+pub(crate) fn reject_conflicting_declarations(
     projects: &[PathBuf],
     project_root: &Path,
     definition: &DeclarativeWorkflowDefinition,

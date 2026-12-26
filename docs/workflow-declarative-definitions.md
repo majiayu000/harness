@@ -217,15 +217,30 @@ definition:
   non-empty with no empty or duplicate labels, `max_active_instances`
   must be `>= 1`, and `source` must name an enabled intake source.
   Otherwise startup fails with an actionable error.
+- **Edits apply on the next poll.** The binding is read from
+  `WORKFLOW.md` on every poll tick, so changing labels or the cap needs
+  no restart. A parse error, a flow that cannot compile, or conflicting
+  declarations of the same ID pause all new issues for that project,
+  including issues that do not match the edited labels. The server logs
+  the error and retries on a later poll. Projects sharing a definition
+  ID must change their `intake` blocks together.
+  If a previously configured binding disappears, the first poll with
+  issues waits in case a save is in progress. The next poll with issues
+  uses the default path if the binding is still absent. This protection
+  also applies to a binding present at startup.
 - **Exclusive routing.** A matched issue is routed to the declarative
   definition and never also dispatched to `github_issue_pr`. Unmatched
-  issues are unaffected. When more than one binding matches, the
-  lexicographically smallest definition id wins and the tie is audited.
+  issues are unaffected. An edited label does not move work: an issue
+  that `github_issue_pr` has already taken stays there, also after it
+  finished, failed, or was cancelled, and an issue with a running
+  declarative workflow is not given to `github_issue_pr`. To run such an
+  issue through the definition, submit it with `definition_id`.
 - **Dedupe and cap (never silent).** A live (nonterminal) instance with
   the same external id suppresses re-dispatch; at `max_active_instances`
   the issue is skipped and retried on a later tick. Every routed,
   suppressed, and skipped outcome is recorded as an `intake_routing`
-  audit event — nothing is dropped silently.
+  audit event. Issues held back because the file cannot be used are
+  reported in the server log instead.
 
 ## Prompt-task continuation policies
 
