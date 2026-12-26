@@ -92,11 +92,13 @@ impl WorkflowDefinitionRegistry {
     ///
     /// Versions already registered stay, so instances pinned to them keep
     /// resolving. On error the registry is unchanged. `project_root` is
-    /// remembered as declaring this definition id.
+    /// remembered as declaring this definition id. Pass the declaring projects
+    /// snapshot used to check the other projects' files for conflicts.
     pub fn adopt_declarative_current(
         &self,
         definition: DeclarativeWorkflowDefinition,
         project_root: &Path,
+        checked_projects: &[PathBuf],
     ) -> anyhow::Result<Arc<DeclarativeWorkflowDefinition>> {
         let id = definition.policy().id.clone();
         let mut current = self.state.write().unwrap_or_else(PoisonError::into_inner);
@@ -106,6 +108,20 @@ impl WorkflowDefinitionRegistry {
         {
             anyhow::bail!(
                 "workflow definition '{id}' is not declarative and cannot be replaced from WORKFLOW.md"
+            );
+        }
+        // Another project can claim this id while the caller checks files
+        // outside the lock. Only an identical version can join it unchecked.
+        if current.current_declarative_versions.get(&id) != Some(&definition.definition_version())
+            && current
+                .declaring_projects
+                .get(&id)
+                .into_iter()
+                .flatten()
+                .ne(checked_projects)
+        {
+            anyhow::bail!(
+                "workflow '{id}' has conflicting definitions across projects registered concurrently"
             );
         }
         let mut next = RegistryState::clone(&current);

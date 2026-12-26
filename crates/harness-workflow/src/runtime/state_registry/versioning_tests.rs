@@ -173,7 +173,7 @@ fn adopting_an_edit_on_a_frozen_registry_keeps_pinned_instances_resolvable() {
         .with_server_data(json!({ "definition_hash": original.definition_hash() }));
 
     registry
-        .adopt_declarative_current(edited.clone(), Path::new("/project"))
+        .adopt_declarative_current(edited.clone(), Path::new("/project"), &[])
         .expect("a frozen registry should adopt an edited declaration");
 
     assert_eq!(
@@ -196,7 +196,11 @@ fn adopting_an_edit_on_a_frozen_registry_keeps_pinned_instances_resolvable() {
 
     // Reverting the file goes back to the version already known.
     registry
-        .adopt_declarative_current(original.clone(), Path::new("/project"))
+        .adopt_declarative_current(
+            original.clone(),
+            Path::new("/project"),
+            &registry.declaring_projects("pin_test"),
+        )
         .expect("a reverted declaration should become current again");
     assert_eq!(
         registry
@@ -217,10 +221,12 @@ fn concurrent_adoptions_of_one_edit_register_it_once() {
     let edited = edited_definition();
 
     std::thread::scope(|scope| {
-        for _ in 0..8 {
-            scope.spawn(|| {
+        for root in ["/first", "/second"].into_iter().cycle().take(8) {
+            let registry = &registry;
+            let edited = &edited;
+            scope.spawn(move || {
                 registry
-                    .adopt_declarative_current(edited.clone(), Path::new("/project"))
+                    .adopt_declarative_current(edited.clone(), Path::new(root), &[])
                     .expect("the same edit should be adoptable from every submission");
             });
         }
@@ -228,10 +234,47 @@ fn concurrent_adoptions_of_one_edit_register_it_once() {
 
     assert_eq!(registry.known_definition_ids(), vec!["pin_test"]);
     assert_eq!(
+        registry.declaring_projects("pin_test"),
+        [PathBuf::from("/first"), PathBuf::from("/second")]
+    );
+    assert_eq!(
         registry
             .current_declarative_definition("pin_test")
             .expect("edited definition should be current")
             .definition_hash(),
         edited.definition_hash()
+    );
+}
+
+#[test]
+fn conflicting_first_adoptions_cannot_both_publish() {
+    let registry = WorkflowDefinitionRegistry::new_for_tests().into_shared();
+    let checked = std::sync::Barrier::new(2);
+    let submit = |root: &str, declaration: DeclarativeWorkflowDefinition| {
+        let projects = registry.declaring_projects("pin_test");
+        assert!(projects.is_empty());
+        // Both projects completed conflict checks before either acquired the write lock.
+        checked.wait();
+        registry.adopt_declarative_current(declaration, Path::new(root), &projects)
+    };
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| submit("/first", definition()));
+        let second = submit("/second", edited_definition());
+        (first.join().unwrap(), second)
+    });
+    let (winner, project, error) = match (first, second) {
+        (Ok(first), Err(error)) => (first, "/first", error),
+        (Err(error), Ok(second)) => (second, "/second", error),
+        (Ok(_), Ok(_)) => panic!("both projects registered conflicting definitions"),
+        (Err(first), Err(second)) => panic!("neither project registered: {first}, {second}"),
+    };
+    assert!(error.to_string().contains("conflicting definitions"));
+    assert_eq!(
+        registry.declaring_projects("pin_test"),
+        [PathBuf::from(project)]
+    );
+    assert_eq!(
+        registry.current_declarative_definition("pin_test").unwrap(),
+        winner
     );
 }

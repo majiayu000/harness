@@ -12,7 +12,7 @@ use harness_workflow::runtime::{
     DECLARATIVE_SUBMISSION_DECISION,
 };
 use serde_json::json;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub(crate) struct DeclarativeSubmissionRuntimeContext<'a> {
@@ -95,21 +95,20 @@ pub(crate) fn resolve_declarative_definition_for_project(
         policy,
         &document.config.activities,
     )?;
+    let projects = registry.declaring_projects(definition_id);
     let current = registry.current_declarative_definition(definition_id);
     if let Some(current) = &current {
         // A project not seen before goes through adoption even if nothing
         // changed, so later edits elsewhere are checked against it.
         if current.definition_hash() == project_definition.definition_hash()
-            && registry
-                .declaring_projects(definition_id)
-                .iter()
-                .any(|root| root == project_root)
+            && projects.iter().any(|root| root == project_root)
         {
             return Ok(Arc::clone(current));
         }
     }
-    reject_conflicting_declarations(registry, project_root, &project_definition)?;
-    let adopted = registry.adopt_declarative_current(project_definition, project_root)?;
+    reject_conflicting_declarations(&projects, project_root, &project_definition)?;
+    let adopted =
+        registry.adopt_declarative_current(project_definition, project_root, &projects)?;
     let previous_version = current.map(|definition| definition.definition_version());
     if previous_version != Some(adopted.definition_version()) {
         tracing::info!(
@@ -128,16 +127,16 @@ pub(crate) fn resolve_declarative_definition_for_project(
 /// other projects' files as they are now, so a running server never accepts a
 /// declaration it could not start with.
 fn reject_conflicting_declarations(
-    registry: &harness_workflow::runtime::WorkflowDefinitionRegistry,
+    projects: &[PathBuf],
     project_root: &Path,
     definition: &DeclarativeWorkflowDefinition,
 ) -> anyhow::Result<()> {
     let definition_id = &definition.policy().id;
-    for other_root in registry.declaring_projects(definition_id) {
+    for other_root in projects {
         if other_root == project_root {
             continue;
         }
-        let other = match load_project_definition(&other_root) {
+        let other = match load_project_definition(other_root) {
             Ok(other) => other,
             Err(error) => {
                 tracing::warn!(
