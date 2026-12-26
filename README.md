@@ -42,6 +42,7 @@ installation and operation paths.
 | Try a plan without an agent | [Offline plan demo](#offline-plan-demo) | Just the built `harness` binary and Bash. No model, Docker, or database required. |
 | Run one coding-agent task | [Single-agent quickstart](#quickstart-run-one-agent-task) | Docker, the runtime/proxy images, and explicit provider credentials and hosts. No fleet server is needed. |
 | Operate a fleet and dashboard | [Fleet setup](#level-up-the-fleet-control-plane) | Postgres and API authentication; the server is separate from a one-shot command. |
+| Change what the agent does | [WORKFLOW.md](#change-agent-behavior-with-workflowmd) | Edit Markdown in the managed project; no rebuild and no restart. |
 | Submit work through the runtime | [Submission API](#workflow-runtime-submissions) and [API contract](docs/api-contract.md) | Submit the registered project/workflow rather than treating legacy tasks as the runtime API. |
 | Recover a stopped workflow | [Workflow runtime operations](docs/workflow-runtime-operations.md) | Inspect the pinned definition, stop reason, and recovery conditions before resuming. |
 | Isolate untrusted issue intake | [Container-tier operator guide](docs/container-tier-operator-guide.md) | Docker, pinned images, and explicit credential/network scope. |
@@ -295,6 +296,89 @@ Full server setup, configuration, and workflows are covered in
 - **OpenTelemetry export** — Native OTLP/HTTP/gRPC traces and metrics with async-safe transport for signal-handler contexts
 - **MCP server mode** — JSON-RPC stdio interface exposing harness tools as an MCP-compatible server
 - **CI/CD GitHub Action** — Workspace-bound execution with path traversal protection and privilege enforcement
+
+## Change agent behavior with WORKFLOW.md
+
+You change what the agent does by editing Markdown, not Rust. Put a
+`WORKFLOW.md` in the root of a managed project: the YAML front matter defines
+the steps and policy, and the Markdown body is the instruction text.
+
+<!-- doc-example:readme-workflow -->
+```markdown
+---
+definition:
+  id: docs_check
+  initial: checking
+  states:
+    checking:
+      activity: check_docs
+      on_success: done
+      on_failure: failed
+    blocked:
+      progress: operator_gate
+  terminal: {done: succeeded, failed: failed, cancelled: cancelled}
+  recovery_targets: [checking]
+activities:
+  check_docs:
+    prompt: |
+      Compare the README with the current code. List every statement that is
+      no longer true, with the file and line that proves it. Do not edit files.
+---
+Write findings in plain language. Put the most misleading one first.
+```
+
+Submit work to it:
+
+```bash
+curl -X POST http://127.0.0.1:9800/api/workflows/runtime/submissions \
+  -H "Authorization: Bearer ${HARNESS_API_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "definition_id": "docs_check",
+    "project": "/path/to/project",
+    "prompt": "Check the install section"
+  }'
+```
+
+Harness reads the file in the project directory on the server, so pull merged
+changes there first.
+
+| You edit | Takes effect |
+|---|---|
+| Markdown body, activity `prompt` or `validation`, hooks | Next ordinary agent job, including later steps of running workflows |
+| `definition`, or an activity that has an `agent_contract` | Next submission; running workflows keep the steps they started with |
+| `definition.intake` (which labels start this workflow) | Next poll of the issue source |
+| `storage.schema_namespace` | After a server restart |
+
+No restart is needed for the first three. Invalid workflow definitions
+block new submissions and pause new issues for the project until you fix
+the file. If you remove an existing intake binding, the first poll with
+issues waits in case a save is in progress. The next poll with issues uses
+the default workflow if the binding is still absent. See
+[the full reference](docs/workflow-declarative-definitions.md).
+
+### Harness, Symphony, and Sortie
+
+[OpenAI Symphony](https://github.com/openai/symphony) and
+[Sortie](https://github.com/sortie-ai/sortie) are also driven by a
+`WORKFLOW.md`, and both apply edits without a restart. The file formats are not
+interchangeable. The main differences:
+
+| | Symphony | Sortie | Harness |
+|---|---|---|---|
+| What it is | A specification to implement yourself, plus an experimental Elixir reference implementation | A single Go binary | A Rust server and CLI |
+| Where work comes from | Linear, GitHub, Jira, GitLab, or Asana issues (reference implementation) | GitHub, GitLab, Gitea, Linear, or Jira issues | API submissions, GitHub issues, and Feishu messages |
+| Coding agents | Codex | Claude Code, Copilot, OpenCode, Codex, Kiro, Gemini | Claude Code, Codex, Anthropic API, OpenCode, Cursor |
+| Several steps for one task | One prompt; the agent updates the ticket with its own tools | Rules that hand an issue to the next stage by label | States and transitions in the file; a running task keeps the steps it started with |
+| After an invalid edit | Keeps the last valid configuration | Keeps the last valid configuration | Rejects new submissions until the file is fixed |
+| Where state is kept | In memory, recovered from the tracker and workspaces | SQLite, nothing else to deploy | PostgreSQL, which you run |
+
+Sortie is the shorter path if your work already lives in an issue tracker and
+you do not want to run a database. Harness fits when a task needs several
+checked steps, independent agent review, or execution policies.
+
+Checked on 2026-12-26 against Symphony `be10a1b` and Sortie `b8e8730`. Please
+open an issue if something here is out of date.
 
 ## Architecture
 

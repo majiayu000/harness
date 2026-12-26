@@ -1,6 +1,6 @@
-//! Doc-lint: the examples in docs/workflow-declarative-definitions.md must
-//! parse and pass the real validation paths, so documentation cannot drift
-//! from the implemented schema.
+//! Doc-lint: the examples in docs/workflow-declarative-definitions.md and the
+//! WORKFLOW.md example in the README must parse and pass the real validation
+//! paths, so documentation cannot drift from the implemented schema.
 
 use harness_core::config::workflow::{WorkflowActivityPolicy, WorkflowDefinitionPolicy};
 use harness_workflow::runtime::{
@@ -14,7 +14,11 @@ use std::path::PathBuf;
 const DOC_RELATIVE_PATH: &str = "../../docs/workflow-declarative-definitions.md";
 
 fn doc_text() -> String {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(DOC_RELATIVE_PATH);
+    read_relative(DOC_RELATIVE_PATH)
+}
+
+fn read_relative(relative_path: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(relative_path);
     std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()))
 }
@@ -56,6 +60,23 @@ fn declarative_definition_example_passes_structural_validation() {
     let compiled = build_declarative_definition(&example.definition, &example.activities)
         .expect("documented definition example must pass structural validation");
     assert_eq!(compiled.policy().id, "docs_review_flow");
+}
+
+#[test]
+fn readme_workflow_example_passes_structural_validation() {
+    let file =
+        doc_example(&read_relative("../../README.md"), "readme-workflow").replace("\r\n", "\n");
+    let front_matter = file
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.split_once("\n---\n"))
+        .expect("the README example must be a whole WORKFLOW.md with front matter")
+        .0;
+    let example: DeclarativeDocExample =
+        serde_yaml::from_str(front_matter).expect("the README example must parse as YAML");
+
+    let compiled = build_declarative_definition(&example.definition, &example.activities)
+        .expect("the README example must pass structural validation");
+    assert_eq!(compiled.policy().id, "docs_check");
 }
 
 #[derive(Deserialize)]
